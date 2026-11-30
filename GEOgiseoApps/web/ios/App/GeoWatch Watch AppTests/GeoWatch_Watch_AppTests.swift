@@ -7,6 +7,7 @@
 
 import Testing
 import Foundation
+import CoreLocation
 @testable import GeoWatch_Watch_App
 
 struct GeoWatch_Watch_AppTests {
@@ -43,5 +44,26 @@ struct GeoWatch_Watch_AppTests {
         let memo = try JSONDecoder().decode(Memo.self, from: data)
 
         #expect(memo.accuracy == nil)
+    }
+
+    @Test func recordingIgnoresOldAndInvalidLocationFixes() {
+        let requestedAt = Date(timeIntervalSince1970: 1_000)
+        let now = requestedAt.addingTimeInterval(1)
+
+        func location(secondsFromRequest: TimeInterval, accuracy: CLLocationAccuracy = 10) -> CLLocation {
+            CLLocation(
+                coordinate: CLLocationCoordinate2D(latitude: 37.5, longitude: 127),
+                altitude: 0,
+                horizontalAccuracy: accuracy,
+                verticalAccuracy: -1,
+                timestamp: requestedAt.addingTimeInterval(secondsFromRequest)
+            )
+        }
+
+        #expect(OneShotLocation.isUsable(location(secondsFromRequest: 1), requestedAt: requestedAt, now: now))
+        #expect(OneShotLocation.isUsable(location(secondsFromRequest: -5), requestedAt: requestedAt, now: now))
+        #expect(!OneShotLocation.isUsable(location(secondsFromRequest: -60), requestedAt: requestedAt, now: now))
+        #expect(!OneShotLocation.isUsable(location(secondsFromRequest: 2), requestedAt: requestedAt, now: now))
+        #expect(!OneShotLocation.isUsable(location(secondsFromRequest: 1, accuracy: -1), requestedAt: requestedAt, now: now))
     }
 }

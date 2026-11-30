@@ -10,7 +10,6 @@
 import SwiftUI
 import Combine
 import CoreLocation
-import MapKit
 import WatchConnectivity
 import WatchKit
 
@@ -159,9 +158,9 @@ final class WatchStore: NSObject, ObservableObject, WCSessionDelegate {
     // MARK: 기록/전송
 
     /// 새 메모를 만들고 폰으로 전송(큐잉, 폰이 꺼져 있어도 전달 보장).
-    func add(text: String, location: CLLocation?, place: String?) {
+    func add(text: String, location: CLLocation?, place: String?, capturedAt: Date) {
         let id = UUID().uuidString
-        let ts = Date().timeIntervalSince1970 * 1000
+        let ts = capturedAt.timeIntervalSince1970 * 1000
         let memo = Memo(id: id, text: text, ts: ts,
                         lat: location?.coordinate.latitude,
                         lng: location?.coordinate.longitude,
@@ -175,13 +174,13 @@ final class WatchStore: NSObject, ObservableObject, WCSessionDelegate {
 
     /// App Intent는 한 번의 논리적 실행에서도 다시 호출될 수 있어 짧은 시간 내 같은 내용을 중복 저장하지 않는다.
     @discardableResult
-    func addFromIntent(text: String, location: CLLocation?, place: String?) -> Bool {
+    func addFromIntent(text: String, location: CLLocation?, place: String?, capturedAt: Date) -> Bool {
         let normalizedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard intentDeduplicator.shouldAdd(text: normalizedText) else {
             return false
         }
 
-        add(text: normalizedText, location: location, place: place)
+        add(text: normalizedText, location: location, place: place, capturedAt: capturedAt)
         return true
     }
 
@@ -386,60 +385,74 @@ final class WatchStore: NSObject, ObservableObject, WCSessionDelegate {
 
 @MainActor
 final class WatchLocation: NSObject, ObservableObject, CLLocationManagerDelegate {
-    @Published var last: CLLocation?
-    @Published var placeText: String = "위치 확보 중…"
-    /// "📍 " 접두어를 뗀 순수 동네 이름. 아직 못 구했으면 nil.
-    var placeName: String? {
-        placeText.hasPrefix("📍 ") ? String(placeText.dropFirst(2)) : nil
-    }
+    @Published private(set) var last: CLLocation?
+    @Published private(set) var placeText = "위치 확보 중…"
+
     private let manager = CLLocationManager()
+    private var refreshTask: Task<Void, Never>?
+    private var isActive = false
+    private var authorizationStatus: CLAuthorizationStatus?
 
     override init() {
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
     }
 
-    func requestOnce() {
-        switch manager.authorizationStatus {
+    func setActive(_ active: Bool) {
+        guard active != isActive else { return }
+        isActive = active
+        if active {
+            refresh()
+        } else {
+            refreshTask?.cancel()
+            last = nil
+            placeText = "위치 확보 중…"
+        }
+    }
+
+    func refresh() {
+        guard isActive else { return }
+        refreshTask?.cancel()
+        last = nil
+        let status = manager.authorizationStatus
+        authorizationStatus = status
+        switch status {
         case .notDetermined:
+            placeText = "위치 권한 확인 중…"
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
-            manager.requestLocation()
+            placeText = "위치 확보 중…"
+            let requestedAt = Date()
+            refreshTask = Task { [weak self] in
+                let fix = await OneShotLocation.fetch(requestedAt: requestedAt)
+                guard let self, !Task.isCancelled else { return }
+                guard let fix else {
+                    placeText = "위치를 못 찾음"
+                    return
+                }
+                last = fix
+                placeText = "위치 확보됨"
+                let name = await OneShotLocation.placeName(for: fix)
+                guard !Task.isCancelled else { return }
+                if let name { placeText = "📍 " + name }
+
+                let expiresAt = fix.timestamp.addingTimeInterval(15)
+                try? await Task.sleep(for: .seconds(max(0, expiresAt.timeIntervalSinceNow)))
+                guard !Task.isCancelled else { return }
+                last = nil
+                placeText = "기록할 때 위치 확인"
+            }
         case .denied, .restricted:
             placeText = "위치 권한 없음"
-        default:
-            break
+        @unknown default:
+            placeText = "위치를 못 찾음"
         }
     }
 
-    private func reverseGeocode(_ loc: CLLocation) {
-        Task { [weak self] in
-            guard let request = MKReverseGeocodingRequest(location: loc),
-                  let mapItem = try? await request.mapItems.first else { return }
-            let name = mapItem.address?.shortAddress ?? mapItem.name ?? "위치 확보됨"
-            self?.placeText = "📍 " + name
-        }
-    }
-
-    nonisolated func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) {
-        guard let loc = locs.last else { return }
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor in
-            self.last = loc
-            self.reverseGeocode(loc)
-        }
-    }
-    nonisolated func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {
-        Task { @MainActor in if self.last == nil { self.placeText = "위치를 못 찾음" } }
-    }
-    nonisolated func locationManager(_ m: CLLocationManager, didChangeAuthorization status: CLAuthorizationStatus) {
-        switch status {
-        case .authorizedWhenInUse, .authorizedAlways:
-            Task { @MainActor in m.requestLocation() }
-        case .denied, .restricted:
-            Task { @MainActor in self.placeText = "위치 권한 없음" }
-        default:
-            break
+            guard self.authorizationStatus != manager.authorizationStatus else { return }
+            self.refresh()
         }
     }
 }
@@ -455,6 +468,7 @@ struct RecordView: View {
     @ObservedObject var location: WatchLocation
     @ObservedObject var store: WatchStore
     let justSent: Bool
+    let isSaving: Bool
     let onSubmit: (String) -> Void
 
     /// 즐겨찾기 반경 안이면 그 이름, 아니면 동네 이름.
@@ -465,7 +479,9 @@ struct RecordView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if justSent {
+            if isSaving {
+                ProgressView("위치 확인 중…")
+            } else if justSent {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 40)).foregroundStyle(.green)
                 Text("기록됨").font(.headline)
@@ -627,6 +643,7 @@ struct ContentView: View {
     @ObservedObject private var store = WatchStore.shared
     @State private var page = 0
     @State private var justSent = false
+    @State private var pendingSaves = 0
     @State private var feedbackTask: Task<Void, Never>?
     @State private var quickRecordPending = false
     @State private var isPresentingQuickRecord = false
@@ -635,7 +652,9 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $page) {
-            RecordView(location: location, store: store, justSent: justSent, onSubmit: saveMemo).tag(0)
+            RecordView(location: location, store: store, justSent: justSent, isSaving: pendingSaves > 0) { text in
+                Task { await saveMemo(text) }
+            }.tag(0)
             MemoListView(store: store).tag(1)
         }
         .tabViewStyle(.page)
@@ -646,11 +665,12 @@ struct ContentView: View {
         }
         .onAppear {
             store.activate()
-            location.requestOnce()
+            location.setActive(scenePhase == .active)
             presentQuickRecordIfNeeded()
         }
-        // 앱으로 돌아올 때마다 전송 대기 메모를 다시 보낸다.
+        // 앱으로 돌아올 때 위치를 갱신하고 전송 대기 메모를 다시 보낸다.
         .onChange(of: scenePhase) { _, phase in
+            location.setActive(phase == .active)
             if phase == .active {
                 store.activate()
                 presentQuickRecordIfNeeded()
@@ -661,8 +681,8 @@ struct ContentView: View {
             guard url.scheme == "geogiseo", url.host == "record" else { return }
             page = 0
             store.activate()
-            location.requestOnce()
             guard !isPresentingQuickRecord else { return }
+            location.refresh()
             quickRecordPending = true
             presentQuickRecordIfNeeded()
         }
@@ -688,7 +708,7 @@ struct ContentView: View {
                         allowedInputMode: .plain
                     )
                     guard let text = results?.first as? String else { return }
-                    saveMemo(text)
+                    await saveMemo(text)
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(100))
@@ -697,11 +717,15 @@ struct ContentView: View {
         }
     }
 
-    private func saveMemo(_ text: String) {
+    private func saveMemo(_ text: String) async {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty else { return }
 
-        store.add(text: trimmedText, location: location.last, place: location.placeName)
+        let capturedAt = Date()
+        pendingSaves += 1
+        defer { pendingSaves -= 1 }
+        let fix = await OneShotLocation.capture(at: capturedAt)
+        store.add(text: trimmedText, location: fix.location, place: fix.place, capturedAt: capturedAt)
         feedbackTask?.cancel()
         withAnimation { justSent = true }
         feedbackTask = Task { @MainActor in
