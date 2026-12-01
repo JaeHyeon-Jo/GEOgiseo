@@ -1010,22 +1010,24 @@ export default function App() {
       for (const it of pending) {
         const text = (it.text ?? '').trim();
         if (!text) { savedIds.push(it.id); continue; } // 빈 메모는 버림
-        const loc: LatLng = (typeof it.lat === 'number' && typeof it.lng === 'number')
+        const loc: LatLng | undefined = (typeof it.lat === 'number' && typeof it.lng === 'number')
           ? { lat: it.lat, lng: it.lng }
-          : (myLocation ?? SEOUL);
+          : undefined;
         const capturedAt = it.ts ? new Date(it.ts).toISOString() : new Date().toISOString();
         // 반경 안 즐겨찾기 → 장소 이름/자동 태그 (saveDraft와 동일 규칙)
-        const inRadius = favoritePlaces.filter((p) => distanceM(loc, { lat: p.lat, lng: p.lng }) <= p.radiusM);
-        const placeName = inRadius[0]?.name ?? it.place?.trim() ?? '';
+        const inRadius = loc
+          ? favoritePlaces.filter((p) => distanceM(loc, { lat: p.lat, lng: p.lng }) <= p.radiusM)
+          : [];
+        const placeName = loc ? (inRadius[0]?.name ?? it.place?.trim() ?? '') : '';
         const path = uniquePath(noteFilenameByTimePlace(capturedAt, placeName), paths);
         paths.add(path);
         const note: LocationNote = {
           path,
-          location: loc,
+          ...(loc ? { location: loc } : {}),
           locations: [],
           capturedAt,
           ...(placeName ? { place: placeName } : {}),
-          ...(typeof it.accuracy === 'number' ? { accuracy: it.accuracy } : {}),
+          ...(loc && typeof it.accuracy === 'number' ? { accuracy: it.accuracy } : {}),
           tags: normalizeTags(inRadius.map(placeEffectiveTag).join(', ')),
           extraFrontmatter: {},
           body: text,

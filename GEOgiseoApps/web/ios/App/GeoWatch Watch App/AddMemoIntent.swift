@@ -24,12 +24,11 @@ struct AddMemoIntent: AppIntent {
             throw $text.needsValueError("뭐라고 적을까요?")
         }
 
+        let capturedAt = Date()
         // perform()은 메인 액터가 아니므로 저장소 접근은 메인 액터로 넘긴다.
         await MainActor.run { WatchStore.shared.activate() }
 
-        // 위치는 최대 몇 초만 기다린다. 못 구해도 메모는 저장.
-        let location = await OneShotLocation.fetch(timeout: .seconds(4))
-        let place = await OneShotLocation.placeName(for: location, timeout: .seconds(2))
+        let fix = await OneShotLocation.capture(at: capturedAt)
 
         // 세션 활성화를 잠깐 기다려야 바로 전송 큐에 들어간다.
         // (못 기다려도 미전송 메모는 다음 활성화 때 자동 재전송됨)
@@ -38,7 +37,9 @@ struct AddMemoIntent: AppIntent {
         }
 
         _ = await MainActor.run {
-            WatchStore.shared.addFromIntent(text: t, location: location, place: place)
+            WatchStore.shared.addFromIntent(
+                text: t, location: fix.location, place: fix.place, capturedAt: capturedAt
+            )
         }
 
         return .result()
@@ -63,11 +64,26 @@ struct GeoWatchShortcuts: AppShortcutsProvider {
     }
 }
 
-// MARK: - 인텐트용 1회성 위치
+// MARK: - 기록용 1회성 위치
 
-/// 인텐트는 UI 없이 짧게 실행되므로, 제한 시간 안에서만 위치를 구한다.
+/// 앱과 단축어에서 기록할 때 이전에 표시했던 좌표와 무관하게 위치를 구한다.
 enum OneShotLocation {
-    static func fetch(timeout: Duration) async -> CLLocation? {
+    static func capture(at capturedAt: Date) async -> (location: CLLocation?, place: String?) {
+        let location = await fetch(requestedAt: capturedAt)
+        let place = await placeName(for: location)
+        return (location, place)
+    }
+
+    nonisolated static func isUsable(_ location: CLLocation, requestedAt: Date, now: Date = Date()) -> Bool {
+        // 위치 서비스가 처음 전달하는 값은 직전 측위 결과일 수 있다.
+        CLLocationCoordinate2DIsValid(location.coordinate)
+            && location.horizontalAccuracy.isFinite
+            && location.horizontalAccuracy >= 0
+            && location.timestamp >= requestedAt.addingTimeInterval(-5)
+            && location.timestamp <= now
+    }
+
+    static func fetch(requestedAt: Date, timeout: Duration = .seconds(4)) async -> CLLocation? {
         let status = CLLocationManager().authorizationStatus
         guard status == .authorizedWhenInUse || status == .authorizedAlways else { return nil }
 
@@ -75,7 +91,12 @@ enum OneShotLocation {
             group.addTask {
                 do {
                     for try await update in CLLocationUpdate.liveUpdates() {
-                        if let loc = update.location { return loc }
+                        if update.authorizationDenied || update.authorizationDeniedGlobally || update.authorizationRestricted {
+                            return nil
+                        }
+                        if let location = update.location, isUsable(location, requestedAt: requestedAt) {
+                            return location
+                        }
                     }
                 } catch {}
                 return nil
@@ -90,13 +111,19 @@ enum OneShotLocation {
         }
     }
 
-    static func placeName(for location: CLLocation?, timeout: Duration) async -> String? {
+    static func placeName(for location: CLLocation?, timeout: Duration = .seconds(2)) async -> String? {
         guard let location else { return nil }
         return await withTaskGroup(of: String?.self) { group in
             group.addTask {
-                guard let request = MKReverseGeocodingRequest(location: location),
-                      let mapItem = try? await request.mapItems.first else { return nil }
-                return mapItem.address?.shortAddress ?? mapItem.name
+                guard !Task.isCancelled, let request = MKReverseGeocodingRequest(location: location) else {
+                    return nil
+                }
+                return await withTaskCancellationHandler {
+                    guard let mapItem = try? await request.mapItems.first else { return nil }
+                    return mapItem.address?.shortAddress ?? mapItem.name
+                } onCancel: {
+                    request.cancel()
+                }
             }
             group.addTask {
                 try? await Task.sleep(for: timeout)
