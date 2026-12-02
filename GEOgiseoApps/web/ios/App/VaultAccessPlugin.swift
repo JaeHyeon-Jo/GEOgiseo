@@ -1,5 +1,6 @@
 import Foundation
 import Capacitor
+import UIKit
 import UniformTypeIdentifiers
 
 /**
@@ -13,6 +14,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
         CAPPluginMethod(name: "pickFolder", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readNotes", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writeNote", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exportNote", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "replaceWeekly", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "deleteNote", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readPlaces", returnType: CAPPluginReturnPromise),
@@ -20,6 +22,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     ]
 
     private var pickCall: CAPPluginCall?
+    private var exportFile: URL?
     private let fileQueue = DispatchQueue(label: "app.geogiseo.vault-files", qos: .userInitiated)
     private let maximumNoteSize = 5 * 1024 * 1024
     private let maximumPlacesSize = 1024 * 1024
@@ -28,36 +31,72 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     // MARK: - 폴더 선택
 
     @objc func pickFolder(_ call: CAPPluginCall) {
-        guard pickCall == nil else {
-            call.reject("폴더 선택 화면이 이미 열려 있습니다.", "PICKER_IN_PROGRESS")
-            return
-        }
-        self.pickCall = call
-        call.keepAlive = true
         DispatchQueue.main.async {
-            guard let viewController = self.bridge?.viewController else {
-                call.keepAlive = false
-                self.pickCall = nil
-                call.reject("폴더 선택 화면을 열 수 없습니다.", "PRESENTATION_UNAVAILABLE")
-                return
-            }
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder], asCopy: false)
-            picker.delegate = self
-            picker.allowsMultipleSelection = false
-            viewController.present(picker, animated: true)
+            self.presentPicker(call)
         }
     }
 
-    public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let call = self.pickCall else { return }
+    @objc func exportNote(_ call: CAPPluginCall) {
+        guard let filename = call.getString("filename"), isMarkdownFilename(filename),
+              let content = call.getString("content"), content.utf8.count <= maximumNoteSize else {
+            call.reject("5MB 이하의 Markdown(.md) 파일만 내보낼 수 있습니다.")
+            return
+        }
+        fileQueue.async {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let file = directory.appendingPathComponent(filename)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try content.write(to: file, atomically: true, encoding: .utf8)
+                DispatchQueue.main.async {
+                    self.presentPicker(call, exporting: file)
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                call.reject("내보낼 파일 준비 실패: \(error.localizedDescription)")
+            }
+        }
+    }
 
-        // pickFolder는 최종 결과가 한 번만 오는 Promise다. 응답을 보내기 전에
-        // keepAlive를 해제해야 Capacitor가 저장된 콜백을 완료하고 정리한다.
-        call.keepAlive = false
-        self.pickCall = nil
+    @MainActor
+    private func presentPicker(_ call: CAPPluginCall, exporting file: URL? = nil) {
+        guard pickCall == nil else {
+            removeExportFile(file)
+            call.reject("파일 또는 폴더 선택 화면이 이미 열려 있습니다.", "PICKER_IN_PROGRESS")
+            return
+        }
+        guard let viewController = bridge?.viewController,
+              viewController.viewIfLoaded?.window != nil, viewController.presentedViewController == nil else {
+            removeExportFile(file)
+            call.reject("파일 또는 폴더 선택 화면을 열 수 없습니다.", "PRESENTATION_UNAVAILABLE")
+            return
+        }
+        let picker: UIDocumentPickerViewController
+        if let file {
+            picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        } else {
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder], asCopy: false)
+        }
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        picker.isModalInPresentation = true
+        pickCall = call
+        exportFile = file
+        call.keepAlive = true
+        viewController.present(picker, animated: true)
+    }
+
+    public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let call = pickCall else { return }
+        let exporting = exportFile != nil
+        finishPicker()
 
         guard let url = urls.first else {
-            call.reject("폴더를 선택하지 않았습니다.")
+            call.reject("저장 위치를 선택하지 않았습니다.", "CANCELLED")
+            return
+        }
+        if exporting {
+            call.resolve(["filename": url.lastPathComponent])
             return
         }
 
@@ -70,9 +109,22 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     }
 
     public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        self.pickCall?.keepAlive = false
-        self.pickCall?.reject("취소됨", "CANCELLED")
-        self.pickCall = nil
+        let call = pickCall
+        finishPicker()
+        call?.reject("취소됨", "CANCELLED")
+    }
+
+    private func finishPicker() {
+        pickCall?.keepAlive = false
+        pickCall = nil
+        removeExportFile(exportFile)
+        exportFile = nil
+    }
+
+    private func removeExportFile(_ file: URL?) {
+        if let file {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        }
     }
 
     // MARK: - 노트 읽기
@@ -183,6 +235,11 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
             call.reject("노트는 5MB를 넘을 수 없습니다.")
             return
         }
+        let keepBoth = call.getBool("keepBoth", false)
+        guard !keepBoth || isMarkdownFilename(path) else {
+            call.reject("Markdown(.md) 파일 이름만 사용할 수 있습니다.")
+            return
+        }
         fileQueue.async { [weak self] in
             guard let self else { return }
             do {
@@ -190,25 +247,61 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
                 let didAccess = folderURL.startAccessingSecurityScopedResource()
                 defer { if didAccess { folderURL.stopAccessingSecurityScopedResource() } }
 
-                let fileURL = try self.validatedNoteURL(for: path, in: folderURL)
-                try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let safeURL = try self.validatedNoteURL(for: path, in: folderURL)
-
-                var coordinationError: NSError?
-                var writeError: Error?
-                NSFileCoordinator().coordinate(writingItemAt: safeURL, options: [], error: &coordinationError) { coordURL in
-                    do { try content.write(to: coordURL, atomically: true, encoding: .utf8) }
-                    catch { writeError = error }
-                }
-                if let error = coordinationError ?? writeError { throw error }
-
                 var result: [String: Any] = [:]
+                if keepBoth {
+                    result["filename"] = try self.writeUniqueNote(content, filename: path, in: folderURL)
+                } else {
+                    let fileURL = try self.validatedNoteURL(for: path, in: folderURL)
+                    try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    let safeURL = try self.validatedNoteURL(for: path, in: folderURL)
+                    try self.writeMarkdown(content, to: safeURL, keepBoth: false)
+                }
                 if let refreshed = refreshed { result["bookmark"] = refreshed }
                 call.resolve(result)
             } catch {
                 call.reject("쓰기 실패: \(error.localizedDescription)")
             }
         }
+    }
+
+    private func writeUniqueNote(_ content: String, filename: String, in folderURL: URL) throws -> String {
+        let values = try folderURL.resourceValues(forKeys: [.isDirectoryKey])
+        guard values.isDirectory == true else {
+            throw vaultError(code: 2, description: "회사 저장 폴더에 접근할 수 없습니다.")
+        }
+        let stem = (filename as NSString).deletingPathExtension
+        for number in 1...1000 {
+            let candidate = number == 1 ? filename : "\(stem)-\(number).md"
+            let url = try validatedNoteURL(for: candidate, in: folderURL)
+            do {
+                try writeMarkdown(content, to: url, keepBoth: true)
+                return candidate
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                continue
+            }
+        }
+        throw vaultError(code: 2, description: "같은 이름의 파일이 너무 많습니다.")
+    }
+
+    private func writeMarkdown(_ content: String, to file: URL, keepBoth: Bool) throws {
+        var coordinationError: NSError?
+        var writeError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: file, options: [], error: &coordinationError) { url in
+            do {
+                if keepBoth {
+                    do {
+                        _ = try FileManager.default.attributesOfItem(atPath: url.path)
+                        throw CocoaError(.fileWriteFileExists)
+                    } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                        // 파일이 없을 때만 새로 쓴다.
+                    }
+                }
+                try content.write(to: url, atomically: true, encoding: .utf8)
+            } catch {
+                writeError = error
+            }
+        }
+        if let error = coordinationError ?? writeError { throw error }
     }
 
     // MARK: - 노트 삭제
@@ -336,6 +429,11 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     }
 
     // MARK: - 헬퍼
+
+    private func isMarkdownFilename(_ filename: String) -> Bool {
+        filename.lowercased().hasSuffix(".md") && !filename.hasPrefix(".")
+            && !filename.contains("/") && !filename.contains("\\") && !filename.contains("\0")
+    }
 
     private func makeBookmark(_ url: URL) throws -> String {
         let didAccess = url.startAccessingSecurityScopedResource()
