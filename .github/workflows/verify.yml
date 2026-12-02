@@ -29,6 +29,7 @@ jobs:
       - run: pnpm -r build
       - run: pnpm -r typecheck
       - run: pnpm -r test
+      - run: node --test services/company-mail/server.test.mjs
 
   apple-simulators:
     needs: web-and-core

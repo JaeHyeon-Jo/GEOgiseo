@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { pickReadingFolder, restoreReadingFolder, type ReadingDocument, type ReadingFolder } from './reading-folder.js';
 import { ReadingContent } from './ReadingContent.js';
 import { isReaderBackSwipe, startReaderSwipe, type SwipeStart } from './reader-swipe.js';
 import { isWeeklyDocument, toggleWeeklyStar } from './weekly-stars.js';
 
-export function ReadingTab({ onOpenMemos }: { onOpenMemos?: () => void }) {
+export function ReadingTab({ navigation }: { navigation?: ReactNode }) {
   const [folder, setFolder] = useState<ReadingFolder | null>(restoreReadingFolder);
   const [documents, setDocuments] = useState<ReadingDocument[]>([]);
   const [selected, setSelected] = useState<ReadingDocument | null>(null);
@@ -68,13 +68,9 @@ export function ReadingTab({ onOpenMemos }: { onOpenMemos?: () => void }) {
     }}>
     <div className="tab-header">
       {selected ? <button className="vault-btn" disabled={savingStar} onClick={() => { setSelected(null); setStarError(''); }}>‹ 목록</button> : <strong>문서</strong>}
-      {!selected && (
-        <div className="vault-actions">
-          {onOpenMemos && <button type="button" className="vault-btn" onClick={onOpenMemos}>메모</button>}
-          <button className="vault-btn" onClick={() => void choose()} disabled={busy}>{folder ? '폴더 변경' : '폴더 선택'}</button>
-        </div>
-      )}
+      {!selected && <button className="vault-btn" onClick={() => void choose()} disabled={busy}>{folder ? '폴더 변경' : '폴더 선택'}</button>}
     </div>
+    {!selected && navigation}
     {selected ? <div className="reader-scroll">
       <h2>{selected.path.split('/').pop()?.replace(/\.md$/i, '')}</h2>
       <p className="muted small">{selected.path}</p>

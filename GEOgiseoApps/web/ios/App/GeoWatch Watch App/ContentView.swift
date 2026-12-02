@@ -4,7 +4,7 @@
 //
 //  페이지 1: 버튼을 누르면 시스템 받아쓰기로 음성을 텍스트로 받아 위치와 함께 폰으로 전송.
 //  페이지 2: 내가 기록한 메모 리스트 — 탭하면 내용, 전송 전이면 삭제(전송 취소) 가능.
-//  (watchOS는 Speech 프레임워크 미지원 → 시스템 받아쓰기 TextFieldLink 사용)
+//  시스템 입력창을 열고, 입력 중 받은 위치를 기록에 사용한다.
 //
 
 import SwiftUI
@@ -392,6 +392,11 @@ final class WatchLocation: NSObject, ObservableObject, CLLocationManagerDelegate
     private var refreshTask: Task<Void, Never>?
     private var isActive = false
     private var authorizationStatus: CLAuthorizationStatus?
+    private var recordingTask: Task<Void, Never>?
+    private var recordingLocation: CLLocation?
+    private var recordingPlaceTask: Task<Void, Never>?
+    private var recordingPlaceRequestedAt: Date?
+    private var resolvedPlace: (location: CLLocation, name: String)?
 
     override init() {
         super.init()
@@ -434,18 +439,73 @@ final class WatchLocation: NSObject, ObservableObject, CLLocationManagerDelegate
                 placeText = "위치 확보됨"
                 let name = await OneShotLocation.placeName(for: fix)
                 guard !Task.isCancelled else { return }
-                if let name { placeText = "📍 " + name }
+                if let name {
+                    resolvedPlace = (fix, name)
+                    placeText = "📍 " + name
+                }
 
                 let expiresAt = fix.timestamp.addingTimeInterval(15)
                 try? await Task.sleep(for: .seconds(max(0, expiresAt.timeIntervalSinceNow)))
                 guard !Task.isCancelled else { return }
                 last = nil
-                placeText = "기록할 때 위치 확인"
+                placeText = "입력 중 위치 확인"
             }
         case .denied, .restricted:
             placeText = "위치 권한 없음"
         @unknown default:
             placeText = "위치를 못 찾음"
+        }
+    }
+
+    func startRecording() {
+        stopRecording()
+        guard manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways else { return }
+        let startedAt = Date()
+        recordingTask = Task { [weak self] in
+            do {
+                for try await update in CLLocationUpdate.liveUpdates() {
+                    guard let self, !Task.isCancelled,
+                          !update.authorizationDenied, !update.authorizationDeniedGlobally, !update.authorizationRestricted else { return }
+                    guard let fix = update.location, OneShotLocation.isUsable(fix, requestedAt: startedAt),
+                          recordingLocation.map({ fix.timestamp >= $0.timestamp }) ?? true else { continue }
+                    recordingLocation = fix
+                    resolveRecordingPlace(for: fix)
+                }
+            } catch {}
+        }
+    }
+
+    func stopRecording() {
+        recordingTask?.cancel()
+        recordingTask = nil
+        recordingPlaceTask?.cancel()
+        recordingPlaceTask = nil
+        recordingPlaceRequestedAt = nil
+        recordingLocation = nil
+    }
+
+    func recordingFix(at capturedAt: Date) -> (location: CLLocation?, place: String?) {
+        guard manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways,
+              let fix = [recordingLocation, last].compactMap({ $0 })
+                .filter({ OneShotLocation.isUsable($0, requestedAt: capturedAt, now: capturedAt) })
+                .max(by: { $0.timestamp < $1.timestamp }) else { return (nil, nil) }
+        return (fix, nearbyPlace(for: fix))
+    }
+
+    private func nearbyPlace(for location: CLLocation) -> String? {
+        guard let resolvedPlace, location.distance(from: resolvedPlace.location) <= 75 else { return nil }
+        return resolvedPlace.name
+    }
+
+    private func resolveRecordingPlace(for location: CLLocation) {
+        guard recordingPlaceTask == nil, nearbyPlace(for: location) == nil,
+              recordingPlaceRequestedAt.map({ Date().timeIntervalSince($0) >= 5 }) ?? true else { return }
+        recordingPlaceRequestedAt = Date()
+        recordingPlaceTask = Task { [weak self] in
+            let name = await OneShotLocation.placeName(for: location)
+            guard let self, !Task.isCancelled else { return }
+            if let name { resolvedPlace = (location, name) }
+            recordingPlaceTask = nil
         }
     }
 
@@ -468,8 +528,7 @@ struct RecordView: View {
     @ObservedObject var location: WatchLocation
     @ObservedObject var store: WatchStore
     let justSent: Bool
-    let isSaving: Bool
-    let onSubmit: (String) -> Void
+    let onRecord: () -> Void
 
     /// 즐겨찾기 반경 안이면 그 이름, 아니면 동네 이름.
     private var placeLine: String {
@@ -479,24 +538,21 @@ struct RecordView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if isSaving {
-                ProgressView("위치 확인 중…")
-            } else if justSent {
+            if justSent {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 40)).foregroundStyle(.green)
                 Text("기록됨").font(.headline)
             } else {
-                TextFieldLink(prompt: Text("음성으로 메모")) {
+                Button(action: onRecord) {
                     ZStack {
                         Circle().fill(Color.blue)
                         Image(systemName: "mic.fill")
                             .font(.system(size: 30)).foregroundStyle(.white)
                     }
                     .frame(width: 92, height: 92)
-                } onSubmit: { text in
-                    onSubmit(text)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("음성으로 메모")
                 // 손가락 더블 탭(엄지·검지 두 번)으로 마이크 버튼을 누른 것처럼 받아쓰기 시작.
                 .handGestureShortcut(.primaryAction)
 
@@ -643,37 +699,34 @@ struct ContentView: View {
     @ObservedObject private var store = WatchStore.shared
     @State private var page = 0
     @State private var justSent = false
-    @State private var pendingSaves = 0
     @State private var feedbackTask: Task<Void, Never>?
-    @State private var quickRecordPending = false
-    @State private var isPresentingQuickRecord = false
-    @State private var quickRecordUnavailable = false
+    @State private var recordingPending = false
+    @State private var isPresentingRecording = false
+    @State private var recordingUnavailable = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView(selection: $page) {
-            RecordView(location: location, store: store, justSent: justSent, isSaving: pendingSaves > 0) { text in
-                Task { await saveMemo(text) }
-            }.tag(0)
+            RecordView(location: location, store: store, justSent: justSent, onRecord: requestRecording).tag(0)
             MemoListView(store: store).tag(1)
         }
         .tabViewStyle(.page)
-        .alert("입력창을 열 수 없어요", isPresented: $quickRecordUnavailable) {
+        .alert("입력창을 열 수 없어요", isPresented: $recordingUnavailable) {
             Button("확인", role: .cancel) { }
         } message: {
-            Text("마이크를 눌러 기록해 주세요.")
+            Text("마이크를 눌러 다시 시도해 주세요.")
         }
         .onAppear {
             store.activate()
             location.setActive(scenePhase == .active)
-            presentQuickRecordIfNeeded()
+            presentRecordingIfNeeded()
         }
         // 앱으로 돌아올 때 위치를 갱신하고 전송 대기 메모를 다시 보낸다.
         .onChange(of: scenePhase) { _, phase in
             location.setActive(phase == .active)
             if phase == .active {
                 store.activate()
-                presentQuickRecordIfNeeded()
+                presentRecordingIfNeeded()
             }
         }
         // 컴플리케이션에서 열면 시스템 입력창을 표시한다.
@@ -681,51 +734,55 @@ struct ContentView: View {
             guard url.scheme == "geogiseo", url.host == "record" else { return }
             page = 0
             store.activate()
-            guard !isPresentingQuickRecord else { return }
-            location.refresh()
-            quickRecordPending = true
-            presentQuickRecordIfNeeded()
+            requestRecording()
         }
     }
 
-    private func presentQuickRecordIfNeeded() {
-        guard quickRecordPending, !isPresentingQuickRecord, scenePhase == .active else { return }
-        quickRecordPending = false
-        isPresentingQuickRecord = true
+    private func requestRecording() {
+        guard !isPresentingRecording else { return }
+        recordingPending = true
+        presentRecordingIfNeeded()
+    }
+
+    private func presentRecordingIfNeeded() {
+        guard recordingPending, !isPresentingRecording, scenePhase == .active else { return }
+        recordingPending = false
+        isPresentingRecording = true
 
         Task { @MainActor in
-            defer { isPresentingQuickRecord = false }
+            defer { isPresentingRecording = false }
 
             // 콜드 실행에서는 화면 컨트롤러가 생성될 때까지 잠시 기다린다.
             for _ in 0..<20 {
                 guard scenePhase == .active else {
-                    quickRecordPending = true
+                    recordingPending = true
                     return
                 }
                 if let controller = WKApplication.shared().visibleInterfaceController {
+                    location.startRecording()
+                    defer { location.stopRecording() }
                     let results = await controller.presentTextInputController(
                         withSuggestions: nil,
                         allowedInputMode: .plain
                     )
                     guard let text = results?.first as? String else { return }
-                    await saveMemo(text)
+                    saveMemo(text)
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            quickRecordUnavailable = true
+            recordingUnavailable = true
         }
     }
 
-    private func saveMemo(_ text: String) async {
+    private func saveMemo(_ text: String) {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty else { return }
 
         let capturedAt = Date()
-        pendingSaves += 1
-        defer { pendingSaves -= 1 }
-        let fix = await OneShotLocation.capture(at: capturedAt)
-        store.add(text: trimmedText, location: fix.location, place: fix.place, capturedAt: capturedAt)
+        let fix = location.recordingFix(at: capturedAt)
+        let place = store.favorite(at: fix.location)?.name ?? fix.place
+        store.add(text: trimmedText, location: fix.location, place: place, capturedAt: capturedAt)
         feedbackTask?.cancel()
         withAnimation { justSent = true }
         feedbackTask = Task { @MainActor in

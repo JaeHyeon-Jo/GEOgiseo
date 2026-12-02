@@ -9,6 +9,12 @@ import { Keyboard } from '@capacitor/keyboard';
 import {
   companyMarkdown, exportMemoToFiles, pickCompanyFolder, restoreCompanyFolder, writeCompanyMemo,
 } from './company-export.js';
+import { CompanyMailForm, CompanyMailHistory } from './CompanyMail.js';
+import {
+  canRetryCompanyMail, clearCompanyMailSettings, createCompanyMailEntry, loadCompanyMailHistory,
+  loadCompanyMailSettings, saveCompanyMailEntry, saveCompanyMailSettings, sendCompanyMail,
+  type CompanyMailEntry, type CompanyMailSettings,
+} from './company-mail.js';
 import { getCurrentFix, getQuickFix } from './geolocation.js';
 import { noteFilenameByTimePlace, uniquePath } from './notes.js';
 import { isVaultSupported, pickVault, restoreVault, type Vault } from './vault.js';
@@ -19,6 +25,7 @@ import { loadPlaces, cachePlaces, restorePlaces, persistPlaces, type FavoritePla
 
 // ── Types ─────────────────────────────────────────────────
 type Tab = 'new' | 'map' | 'notes' | 'settings';
+type DocumentView = 'memos' | 'reading' | 'mail';
 type Source = { kind: 'none' } | { kind: 'sample' } | { kind: 'folder'; vault: Vault; name: string };
 type SaveDestination = 'personal' | 'company';
 const companyExportSupported = Capacitor.getPlatform() === 'ios';
@@ -601,10 +608,16 @@ export default function App() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [companyFolder, setCompanyFolder] = useState(restoreCompanyFolder);
+  const [mailSettings, setMailSettings] = useState(() => companyExportSupported ? loadCompanyMailSettings() : null);
+  const [mailHistory, setMailHistory] = useState<CompanyMailEntry[] | null>(() => {
+    if (!companyExportSupported) return [];
+    try { return loadCompanyMailHistory(); } catch { return null; }
+  });
+  const [sendingMailId, setSendingMailId] = useState<string | null>(null);
   const [companyBusy, setCompanyBusy] = useState(false);
   const [companySaved, setCompanySaved] = useState('');
   const [offerFilesExport, setOfferFilesExport] = useState(false);
-  const [memoListOpen, setMemoListOpen] = useState(false);
+  const [documentView, setDocumentView] = useState<DocumentView>('memos');
   const [locating, setLocating] = useState(false);
   const [favoritePlaces, setFavoritePlaces] = useState<FavoritePlace[]>(loadPlaces);
   const [placesBusy, setPlacesBusy] = useState(false);
@@ -832,13 +845,9 @@ export default function App() {
 
   function closeDraftOnPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
     if (e.button !== 0 || !e.isPrimary) return;
-    // iOS 키보드가 내려가면서 버튼이 이동하기 전에 편집기를 닫는다.
     e.preventDefault();
-    closeDraft();
-  }
-
-  function closeDraftFromKeyboard(e: React.MouseEvent<HTMLButtonElement>) {
-    if (e.detail === 0) closeDraft();
+    // 키보드가 떠 있을 때만 위치가 바뀌기 전에 편집기를 닫는다.
+    if (keyboardH > 0) closeDraft();
   }
 
   async function locateMe() {
@@ -958,10 +967,59 @@ export default function App() {
     if (await deleteNoteByPath(draft.base.path)) closeDraft();
   }
 
+  function updateMailSettings(value: CompanyMailSettings | null) {
+    setError(null);
+    try {
+      if (value) {
+        setMailSettings(saveCompanyMailSettings(value));
+      } else {
+        clearCompanyMailSettings();
+        setMailSettings(null);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function deliverCompanyMail(entry: CompanyMailEntry, settings: CompanyMailSettings) {
+    setSendingMailId(entry.id);
+    try {
+      let result: CompanyMailEntry;
+      try {
+        await sendCompanyMail(entry, settings);
+        result = { ...entry, status: 'accepted', acceptedAt: Date.now(), error: undefined };
+      } catch (e) {
+        const message = e instanceof TypeError || (e as Error)?.name === 'AbortError'
+          ? '네트워크 연결을 확인한 뒤 다시 시도해 주세요.'
+          : (e as Error).message;
+        result = { ...entry, status: 'failed', error: message };
+      }
+      setMailHistory(saveCompanyMailEntry(result));
+    } finally {
+      setSendingMailId(null);
+    }
+  }
+
+  async function retryCompanyMail(entry: CompanyMailEntry) {
+    if (!mailSettings || savingRef.current || !canRetryCompanyMail(entry, mailSettings)) return;
+    savingRef.current = true;
+    setCompanyBusy(true);
+    setError(null);
+    try {
+      await deliverCompanyMail(entry, mailSettings);
+    } catch (e) {
+      setError(`메일 이력 저장 실패 · ${(e as Error).message}`);
+    } finally {
+      setCompanyBusy(false);
+      savingRef.current = false;
+    }
+  }
+
   async function runCompanyAction(action: 'save' | 'files' | 'choose-folder') {
     if (savingRef.current) return;
     if (action !== 'choose-folder' && (draft?.destination !== 'company' || (tab === 'new' && !draft.body.trim()))) return;
-    const folder = action === 'save' ? companyFolder : null;
+    const email = action === 'save' ? mailSettings : null;
+    const folder = action === 'save' && !email ? companyFolder : null;
     savingRef.current = true;
     setCompanyBusy(true);
     setCompanySaved('');
@@ -972,7 +1030,17 @@ export default function App() {
         return;
       }
       if (!draft) return;
-      const file = companyMarkdown(draft.title, bodyWithAppend(draft));
+      const body = bodyWithAppend(draft);
+      if (email) {
+        const entry = createCompanyMailEntry(email, draft.title, body);
+        setMailHistory(saveCompanyMailEntry(entry));
+        setDraft(null);
+        setTab('notes');
+        setDocumentView('mail');
+        await deliverCompanyMail(entry, email);
+        return;
+      }
+      const file = companyMarkdown(draft.title, body);
       const filename = folder ? await writeCompanyMemo(folder, file) : await exportMemoToFiles(file);
       setOfferFilesExport(false);
       setCompanySaved(filename);
@@ -981,7 +1049,7 @@ export default function App() {
       if (folder) setOfferFilesExport(true);
       if ((e as { code?: string })?.code !== 'CANCELLED') {
         const message = e instanceof Error ? e.message : String(e);
-        setError(`${action === 'choose-folder' ? '회사 폴더 선택' : '메모 내보내기'} 실패 · ${message}`);
+        setError(`${email ? '메일 이력 저장' : action === 'choose-folder' ? '회사 폴더 선택' : '메모 내보내기'} 실패 · ${message}`);
       }
     } finally {
       setCompanyBusy(false);
@@ -1056,16 +1124,15 @@ export default function App() {
     try {
       if (source.kind === 'folder') {
         await source.vault.write(note);
-        await refresh();
-      } else {
-        setNotes((prev) => {
-          const i = prev.findIndex((n) => n.path === path);
-          if (i >= 0) { const copy = prev.slice(); copy[i] = note; return copy; }
-          return [...prev, note];
-        });
+        try { await refresh(); } catch (e) {
+          setError(`저장했지만 보관함 새로고침에 실패했어요. ${(e as Error).message}`);
+        }
       }
+      setNotes(prev => [...prev.filter(item => item.path !== path), note]);
       if (tab === 'new') {
         setDraft(null);
+        setNoteQuery('');
+        setDocumentView('memos');
         setTab('notes');
       } else {
         // 기존 노트는 목록으로 나가지 않고 저장된 내용을 그 자리에서 다시 보여준다
@@ -1561,6 +1628,23 @@ export default function App() {
       </button>
     );
   };
+  const documentViews: [DocumentView, string][] = [['memos', '최근 메모'], ['reading', '위클리·문서']];
+  if (companyExportSupported) documentViews.push(['mail', '회사 메일']);
+  const documentNavigation = (
+    <div className="note-view-controls">
+      <div className="view-seg" role="group" aria-label="문서 목록 선택">
+        {documentViews.map(([view, label]) => (
+          <button
+            key={view}
+            type="button"
+            className={`view-seg-btn${view === documentView ? ' active' : ''}`}
+            aria-pressed={view === documentView}
+            onClick={() => setDocumentView(view)}
+          >{label}</button>
+        ))}
+      </div>
+    </div>
+  );
 
   // 메모 리스트 한 줄 — 제목 없이 본문 미리보기 + 시간·장소 라벨. 스와이프 삭제 / 탭 편집.
   // withDate: 날짜 헤더가 없는 목록(장소별·검색)에선 시간에 날짜를 붙인다.
@@ -1669,7 +1753,7 @@ export default function App() {
               className="compose-btn compose-cancel"
               disabled={companyBusy}
               onPointerDown={closeDraftOnPointerDown}
-              onClick={closeDraftFromKeyboard}
+              onClick={closeDraft}
             >취소</button>
             <button
               type="button"
@@ -1741,30 +1825,37 @@ export default function App() {
       )}
 
       {tab === 'notes' && (
-        memoListOpen ? (
+        documentView === 'reading' ? <ReadingTab navigation={documentNavigation} /> : (
           <div className="tab-pane">
-            <div className="tab-header">
-              <strong>메모</strong>
-              <button type="button" className="vault-btn" onClick={() => setMemoListOpen(false)}>문서</button>
-            </div>
-            <div className="note-search">
-              <input type="search" placeholder="메모 검색" aria-label="메모 검색" value={noteQuery} onChange={e => setNoteQuery(e.target.value)} />
-            </div>
-            <div className="reader-scroll">
-              {notesLoading && <p className="muted" role="status">메모를 불러오는 중…</p>}
-              {!notesLoading && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
-              {searchResults
-                ? searchResults.map(renderSelectableMemo)
-                : sortedNoteGroups.map((group, index) => (
-                  <section key={index} className="timeline-group">
-                    <h2 className="timeline-date-header">{group.header}</h2>
-                    {group.items.map(renderSelectableMemo)}
-                  </section>
-                ))}
-              {searchResults?.length === 0 && notes.length > 0 && <p className="muted">검색 결과가 없어요.</p>}
-            </div>
+            <div className="tab-header"><strong>문서</strong></div>
+            {documentNavigation}
+            {documentView === 'mail' ? (
+              <div className="reader-scroll">
+                <CompanyMailHistory entries={mailHistory} settings={mailSettings} activeId={sendingMailId}
+                  busy={companyBusy} onRetry={entry => void retryCompanyMail(entry)} />
+              </div>
+            ) : (
+              <>
+                <div className="note-search">
+                  <input type="search" placeholder="메모 검색" aria-label="메모 검색" value={noteQuery} onChange={e => setNoteQuery(e.target.value)} />
+                </div>
+                <div className="reader-scroll">
+                  {notesLoading && <p className="muted" role="status">메모를 불러오는 중…</p>}
+                  {!notesLoading && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
+                  {searchResults
+                    ? searchResults.map(renderSelectableMemo)
+                    : sortedNoteGroups.map((group, index) => (
+                      <section key={index} className="timeline-group">
+                        <h2 className="timeline-date-header">{group.header}</h2>
+                        {group.items.map(renderSelectableMemo)}
+                      </section>
+                    ))}
+                  {searchResults?.length === 0 && notes.length > 0 && <p className="muted">검색 결과가 없어요.</p>}
+                </div>
+              </>
+            )}
           </div>
-        ) : <ReadingTab onOpenMemos={companyExportSupported ? () => setMemoListOpen(true) : undefined} />
+        )
       )}
 
       {/* ── 설정 탭 ── */}
@@ -1800,6 +1891,14 @@ export default function App() {
             </div>
 
             {companyExportSupported && (
+              <div className="settings-section">
+                <div className="settings-label">회사 메일</div>
+                <CompanyMailForm settings={mailSettings} disabled={companyBusy}
+                  onSave={updateMailSettings} onClear={() => updateMailSettings(null)} />
+              </div>
+            )}
+
+            {companyExportSupported && !mailSettings && (
               <div className="settings-section">
                 <div className="settings-label">회사 저장 폴더</div>
                 <div className="vault-row">
@@ -1881,7 +1980,7 @@ export default function App() {
               className="link fse-cancel"
               disabled={companyBusy}
               onPointerDown={closeDraftOnPointerDown}
-              onClick={closeDraftFromKeyboard}
+              onClick={closeDraft}
             >닫기</button>
             <span className="note-edit-title">
               {distinctTitle(draft)
@@ -2149,7 +2248,7 @@ export default function App() {
             </button>
             <button className={`nav-item${tab === 'notes' ? ' active' : ''}`} onClick={() => setTab('notes')}>
               <IconNote />
-              <span>{memoListOpen ? '메모' : '문서'}</span>
+              <span>문서</span>
             </button>
             <button className={`nav-item${tab === 'map' ? ' active' : ''}`} onClick={() => setTab('map')}>
               <IconMap />
