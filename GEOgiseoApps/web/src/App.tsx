@@ -6,6 +6,9 @@ import {
 } from '@geogiseo/core';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { Keyboard } from '@capacitor/keyboard';
+import {
+  companyMarkdown, exportMemoToFiles, pickCompanyFolder, restoreCompanyFolder, writeCompanyMemo,
+} from './company-export.js';
 import { getCurrentFix, getQuickFix } from './geolocation.js';
 import { noteFilenameByTimePlace, uniquePath } from './notes.js';
 import { isVaultSupported, pickVault, restoreVault, type Vault } from './vault.js';
@@ -17,6 +20,8 @@ import { loadPlaces, cachePlaces, restorePlaces, persistPlaces, type FavoritePla
 // ── Types ─────────────────────────────────────────────────
 type Tab = 'new' | 'map' | 'notes' | 'settings';
 type Source = { kind: 'none' } | { kind: 'sample' } | { kind: 'folder'; vault: Vault; name: string };
+type SaveDestination = 'personal' | 'company';
+const companyExportSupported = Capacitor.getPlatform() === 'ios';
 
 interface Draft {
   base: LocationNote | null;
@@ -27,6 +32,7 @@ interface Draft {
   tags: string;
   body: string;
   appendBody: string;
+  destination?: SaveDestination;
   _initBody: string; // 변경 감지용 — 노트를 열었을 때의 body
   _initLat: string;  // 변경 감지용 — 노트를 열었을 때의 좌표
   _initLng: string;
@@ -121,6 +127,35 @@ function draftFromNote(n: LocationNote): Draft {
   };
 }
 
+function bodyWithAppend(draft: Draft): string {
+  const append = draft.appendBody.trim();
+  return append
+    ? `${draft.body.trimEnd()}\n\n---\n*${fmtAppendStamp(new Date())}*\n\n${append}`
+    : draft.body;
+}
+
+function DestinationToggle({ value, disabled, onChange }: {
+  value: SaveDestination;
+  disabled: boolean;
+  onChange: (value: SaveDestination) => void;
+}) {
+  return (
+    <div className="view-seg destination-toggle" role="group" aria-label="메모 저장 위치">
+      {(['personal', 'company'] as const).map(destination => (
+        <button
+          key={destination}
+          type="button"
+          className={`view-seg-btn${value === destination ? ' active' : ''}`}
+          aria-pressed={value === destination}
+          disabled={disabled}
+          onPointerDown={e => e.preventDefault()}
+          onClick={() => onChange(destination)}
+        >{destination === 'personal' ? '개인' : '회사'}</button>
+      ))}
+    </div>
+  );
+}
+
 // ── Geo math ──────────────────────────────────────────────
 function toRad(d: number) { return (d * Math.PI) / 180; }
 
@@ -166,7 +201,7 @@ function handleListEnter(
   value: string,
   onChange: (next: string) => void,
 ) {
-  if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+  if (e.currentTarget.readOnly || e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
   const el = e.currentTarget;
   if (el.selectionStart !== el.selectionEnd) return;
   const pos = el.selectionStart;
@@ -565,6 +600,11 @@ export default function App() {
   const [locFresh, setLocFresh] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [companyFolder, setCompanyFolder] = useState(restoreCompanyFolder);
+  const [companyBusy, setCompanyBusy] = useState(false);
+  const [companySaved, setCompanySaved] = useState('');
+  const [offerFilesExport, setOfferFilesExport] = useState(false);
+  const [memoListOpen, setMemoListOpen] = useState(false);
   const [locating, setLocating] = useState(false);
   const [favoritePlaces, setFavoritePlaces] = useState<FavoritePlace[]>(loadPlaces);
   const [placesBusy, setPlacesBusy] = useState(false);
@@ -596,6 +636,12 @@ export default function App() {
     () => new Set(notes.map((n) => n.path).filter((p): p is string => !!p)),
     [notes],
   );
+
+  useEffect(() => {
+    if (!companySaved) return;
+    const timeout = window.setTimeout(() => setCompanySaved(''), 3600);
+    return () => window.clearTimeout(timeout);
+  }, [companySaved]);
 
   // 신선한(이번 세션) 위치만 캐시에 저장 → 다음 콜드 스타트에서 타임스탬프로 신선도 판단
   useEffect(() => {
@@ -767,12 +813,14 @@ export default function App() {
   }
 
   function selectNote(path: string) {
+    setOfferFilesExport(false);
     setSelectedPath(path);
     const n = notes.find((x) => x.path === path);
     if (n) { setDraft(draftFromNote(n)); setExistingMode('preview'); }
   }
 
   function newNote() {
+    setOfferFilesExport(false);
     setSelectedPath(null);
     setDraft(emptyDraft(myLocation ?? queryPoint ?? SEOUL));
   }
@@ -899,22 +947,62 @@ export default function App() {
     if (await deleteNoteByPath(draft.base.path)) closeDraft();
   }
 
+  async function runCompanyAction(action: 'save' | 'files' | 'choose-folder') {
+    if (savingRef.current) return;
+    if (action !== 'choose-folder' && (draft?.destination !== 'company' || (tab === 'new' && !draft.body.trim()))) return;
+    savingRef.current = true;
+    setCompanyBusy(true);
+    setCompanySaved('');
+    setError(null);
+    try {
+      if (action === 'choose-folder') {
+        setCompanyFolder(await pickCompanyFolder());
+        return;
+      }
+      if (!draft) return;
+      const file = companyMarkdown(draft.title, bodyWithAppend(draft));
+      let filename: string;
+      if (action === 'files') {
+        filename = await exportMemoToFiles(file);
+      } else {
+        const folder = companyFolder ?? await pickCompanyFolder();
+        setCompanyFolder(folder);
+        filename = await writeCompanyMemo(folder, file);
+      }
+      setOfferFilesExport(false);
+      setCompanySaved(filename);
+      if (tab === 'new') closeDraft();
+    } catch (e) {
+      if (action === 'save') setOfferFilesExport(true);
+      if ((e as { code?: string })?.code !== 'CANCELLED') {
+        const message = e instanceof Error ? e.message : String(e);
+        setError(`${action === 'choose-folder' ? '회사 폴더 선택' : '메모 내보내기'} 실패 · ${message}`);
+      }
+    } finally {
+      setCompanyBusy(false);
+      savingRef.current = false;
+    }
+  }
+
   async function saveDraft() {
-    if (!draft) return;
+    if (!draft || savingRef.current) return;
+    const isNew = tab === 'new';
+    if (!draft.body.trim() && isNew) return; // 내용 없으면 저장 안 함
+    if (draft.destination === 'company') {
+      await runCompanyAction('save');
+      return;
+    }
     setError(null);
     const lat = Number(draft.lat);
     const lng = Number(draft.lng);
     // 신규 노트는 작성 사이에 도착한 최신(정밀) 위치를 우선 사용.
     // 단, 사용자가 위치를 직접 지정(검색/지도/현재위치)했으면 그 좌표를 존중.
     const eff: LatLng = (tab === 'new' && myLocation && !draft.locManual) ? myLocation : { lat, lng };
-    const isNew = tab === 'new';
-    if (!draft.body.trim() && isNew) return; // 내용 없으면 저장 안 함
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return setError('좌표가 올바르지 않습니다.');
 
     // 기존 노트: 변경 없으면 저장 없이 닫기 (불필요한 refresh 방지)
-    const appendTrimmed = draft.appendBody.trim();
     const locChanged = draft.lat !== draft._initLat || draft.lng !== draft._initLng;
-    if (!isNew && !appendTrimmed && draft.body === draft._initBody && !locChanged) {
+    if (!isNew && !draft.appendBody.trim() && draft.body === draft._initBody && !locChanged) {
       setExistingMode('preview');
       return;
     }
@@ -932,9 +1020,7 @@ export default function App() {
 
     // 이어서 기록이 있으면 구분선 + 시각 + 내용을 body에 추가
     // (기존 본문 끝 공백/빈 줄은 정리해 구분선 앞 빈 줄이 늘어나지 않게 한다)
-    const finalBody = appendTrimmed
-      ? draft.body.trimEnd() + '\n\n---\n*' + fmtAppendStamp(new Date()) + '*\n\n' + appendTrimmed
-      : draft.body;
+    const finalBody = bodyWithAppend(draft);
 
     const manualTags = draft.tags.split(',').map((t) => t.trim()).filter(Boolean);
     const autoTags = favoritePlaces
@@ -961,7 +1047,6 @@ export default function App() {
       body: finalBody,
     };
 
-    if (savingRef.current) return; // 빠른 이중 탭 등으로 인한 중복 저장 방지
     savingRef.current = true;
     try {
       if (source.kind === 'folder') {
@@ -1439,6 +1524,38 @@ export default function App() {
   // ── Render ────────────────────────────────────────────
   const indicatorIndex = tab === 'new' ? 0 : tab === 'notes' ? 1 : tab === 'map' ? 2 : 3;
   const isEditingExistingPlace = placeForm ? favoritePlaces.some((p) => p.id === placeForm.id) : false;
+  const destination = draft?.destination ?? 'personal';
+  const destinationToggle = companyExportSupported && (
+    <DestinationToggle value={destination} disabled={companyBusy} onChange={next => {
+      if (next === destination) return;
+      setDraft(current => current && { ...current, destination: next });
+      setOfferFilesExport(false);
+      setError(null);
+    }} />
+  );
+  const companySaveFeedback = destination === 'company' && (
+    <>
+      {companySaved && <div className="company-save-status muted small" role="status">{companySaved} 저장됨</div>}
+      {offerFilesExport && (
+        <button
+          type="button"
+          className="link files-export"
+          disabled={companyBusy || (tab === 'new' && !draft?.body.trim())}
+          onClick={() => void runCompanyAction('files')}
+        >파일 앱으로 저장</button>
+      )}
+    </>
+  );
+  const renderSelectableMemo = (note: LocationNote) => {
+    if (!note.path) return null;
+    const path = note.path;
+    return (
+      <button key={path} type="button" className="reader-item" onClick={() => selectNote(path)}>
+        <strong>{note.title?.trim() || notePreview(note.body).first}</strong>
+        <span>{fmtWhen(note.capturedAt)}{note.place && ` · ${note.place}`}</span>
+      </button>
+    );
+  };
 
   // 메모 리스트 한 줄 — 제목 없이 본문 미리보기 + 시간·장소 라벨. 스와이프 삭제 / 탭 편집.
   // withDate: 날짜 헤더가 없는 목록(장소별·검색)에선 시간에 날짜를 붙인다.
@@ -1509,6 +1626,7 @@ export default function App() {
   return (
     <div className="app">
       {error && <div className="error" onClick={() => setError(null)}>⚠ {error}</div>}
+      {companySaved && !draft && <div className="undo-toast" role="status"><span>{companySaved} 저장됨</span></div>}
       {pendingDeletion && (
         <div className="undo-toast" role="status" aria-live="polite">
           <span>“{notePreview(pendingDeletion.body).first}” 삭제됨</span>
@@ -1532,22 +1650,28 @@ export default function App() {
             ref={newNoteInputRef}
             className="fse-body fse-body-full"
             value={draft.body}
+            readOnly={companyBusy}
             onChange={(e) => setDraft({ ...draft, body: e.target.value })}
             onKeyDown={(e) => handleListEnter(e, draft.body, (next) => setDraft({ ...draft, body: next }))}
             placeholder="무슨 생각이든 적어보세요…"
             autoFocus
           />
           {/* 하단 액션바 — 에디터가 키보드 위 영역에 맞춰지므로 흐름상 맨 아래 = 키보드 바로 위 */}
-          <div className="compose-bar">
-            {/* onPointerDown+preventDefault: 텍스트에어리어 blur(키보드 접힘/레이아웃 점프) 없이
-                즉시 동작. 터치·마우스 공통 단일 핸들러라 중복 실행이 없다. */}
+          {companySaveFeedback}
+          <div className={`compose-bar${companyExportSupported ? ' with-destination' : ''}`}>
             <button
+              type="button"
               className="compose-btn compose-cancel"
-              onPointerDown={(e) => { e.preventDefault(); closeDraft(); }}
+              disabled={companyBusy}
+              onPointerDown={e => e.preventDefault()}
+              onClick={closeDraft}
             >취소</button>
             <button
+              type="button"
               className="compose-loc"
-              onPointerDown={(e) => { e.preventDefault(); openLocSheet(); }}
+              disabled={companyBusy}
+              onPointerDown={e => e.preventDefault()}
+              onClick={openLocSheet}
             >
               {/* 위치 찾는 중(갱신/확인/없음)엔 핀을 숨긴다 — 아직 위치가 없으므로 */}
               {!(!draft.place.trim() && /갱신 중|확인 중|위치 없음/.test(captureLocName)) && (
@@ -1555,10 +1679,14 @@ export default function App() {
               )}
               <span className="compose-loc-name">{draft.place.trim() || captureLocName}</span>
             </button>
+            {destinationToggle}
             <button
+              type="button"
               className="compose-btn compose-save"
-              disabled={!draft.body.trim()}
-              onPointerDown={(e) => { e.preventDefault(); if (draft.body.trim()) saveDraft(); }}
+              disabled={!draft.body.trim() || companyBusy}
+              aria-busy={companyBusy}
+              onPointerDown={e => e.preventDefault()}
+              onClick={() => void saveDraft()}
             >저장</button>
           </div>
         </div>
@@ -1607,7 +1735,32 @@ export default function App() {
         />
       )}
 
-      {tab === 'notes' && <ReadingTab />}
+      {tab === 'notes' && (
+        memoListOpen ? (
+          <div className="tab-pane">
+            <div className="tab-header">
+              <strong>메모</strong>
+              <button type="button" className="vault-btn" onClick={() => setMemoListOpen(false)}>문서</button>
+            </div>
+            <div className="note-search">
+              <input type="search" placeholder="메모 검색" aria-label="메모 검색" value={noteQuery} onChange={e => setNoteQuery(e.target.value)} />
+            </div>
+            <div className="reader-scroll">
+              {notesLoading && <p className="muted" role="status">메모를 불러오는 중…</p>}
+              {!notesLoading && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
+              {searchResults
+                ? searchResults.map(renderSelectableMemo)
+                : sortedNoteGroups.map((group, index) => (
+                  <section key={index} className="timeline-group">
+                    <h2 className="timeline-date-header">{group.header}</h2>
+                    {group.items.map(renderSelectableMemo)}
+                  </section>
+                ))}
+              {searchResults?.length === 0 && notes.length > 0 && <p className="muted">검색 결과가 없어요.</p>}
+            </div>
+          </div>
+        ) : <ReadingTab onOpenMemos={companyExportSupported ? () => setMemoListOpen(true) : undefined} />
+      )}
 
       {/* ── 설정 탭 ── */}
       {tab === 'settings' && (
@@ -1640,6 +1793,18 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            {companyExportSupported && (
+              <div className="settings-section">
+                <div className="settings-label">회사 저장 폴더</div>
+                <div className="vault-row">
+                  <span className="vault-info">{companyFolder?.name ?? '연결된 폴더 없음'}</span>
+                  <button type="button" className="vault-btn" disabled={companyBusy} onClick={() => void runCompanyAction('choose-folder')}>
+                    {companyFolder ? '변경' : '폴더 연결'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="settings-section">
               <div className="settings-label">즐겨찾기 장소</div>
@@ -1706,7 +1871,7 @@ export default function App() {
           }
         >
           <div className="fse-header">
-            <button className="link fse-cancel" onPointerDown={(e) => { e.preventDefault(); closeDraft(); }}>닫기</button>
+            <button type="button" className="link fse-cancel" disabled={companyBusy} onPointerDown={e => e.preventDefault()} onClick={closeDraft}>닫기</button>
             <span className="note-edit-title">
               {distinctTitle(draft)
                 || (draft.base?.capturedAt ? `${fmtDateHeader(draft.base.capturedAt)} ${fmtTime(draft.base.capturedAt)}` : '메모')}
@@ -1721,7 +1886,14 @@ export default function App() {
               >
                 {copied ? '복사됨' : '복사'}
               </button>
-              <button className="fse-save" onPointerDown={(e) => { e.preventDefault(); saveDraft(); }}>저장</button>
+              <button
+                type="button"
+                className="fse-save"
+                disabled={companyBusy}
+                aria-busy={companyBusy}
+                onPointerDown={e => e.preventDefault()}
+                onClick={() => void saveDraft()}
+              >저장</button>
             </div>
           </div>
           {/* 기존 본문 — 기본은 읽기 전용 미리보기. 탭하면 크게 펼쳐 읽기, '편집'을 눌러야 수정. */}
@@ -1730,6 +1902,7 @@ export default function App() {
               <textarea
                 className="note-edit-existing"
                 value={draft.body}
+                readOnly={companyBusy}
                 onChange={(e) => setDraft({ ...draft, body: e.target.value })}
                 onKeyDown={(e) => handleListEnter(e, draft.body, (next) => setDraft({ ...draft, body: next }))}
                 placeholder="내용을 입력하세요"
@@ -1753,10 +1926,11 @@ export default function App() {
             )}
             <div className="note-existing-actions">
               {existingMode === 'read' && (
-                <button className="link small" onClick={collapseToAppend}>접기</button>
+                <button className="link small" disabled={companyBusy} onClick={collapseToAppend}>접기</button>
               )}
               <button
                 className="link small"
+                disabled={companyBusy}
                 onClick={() => (existingMode === 'edit' ? collapseToAppend() : setExistingMode('edit'))}
               >{existingMode === 'edit' ? '완료' : '편집'}</button>
             </div>
@@ -1770,33 +1944,39 @@ export default function App() {
             ref={appendInputRef}
             className="note-edit-append"
             value={draft.appendBody}
+            readOnly={companyBusy}
             onChange={(e) => setDraft({ ...draft, appendBody: e.target.value })}
             onKeyDown={(e) => handleListEnter(e, draft.appendBody, (next) => setDraft({ ...draft, appendBody: next }))}
             placeholder="이어서 기록…"
             autoFocus
           />
           {/* 위치 변경 */}
-          <div className="note-edit-loc">
-            <div className="note-edit-loc-info">
-              <span className="note-edit-loc-icon">📍</span>
-              <span className="muted small">
-                {(() => {
-                  const la = Number(draft.lat), ln = Number(draft.lng);
-                  return Number.isFinite(la) && Number.isFinite(ln)
-                    ? `${la.toFixed(5)}, ${ln.toFixed(5)}`
-                    : '위치 없음';
-                })()}
-                {draft.place.trim() && <span> · {draft.place.trim()}</span>}
-                {(draft.lat !== draft._initLat || draft.lng !== draft._initLng) && (
-                  <span className="note-edit-loc-changed"> · 변경됨</span>
-                )}
-              </span>
+          {companySaveFeedback}
+          <div className={`note-edit-loc${companyExportSupported ? ' with-destination' : ''}`}>
+            <div className="note-edit-loc-main">
+              <div className="note-edit-loc-info">
+                <span className="note-edit-loc-icon">📍</span>
+                <span className="muted small">
+                  {(() => {
+                    const la = Number(draft.lat), ln = Number(draft.lng);
+                    const hasLocation = draft.locManual || draft.base?.location || draft.base?.locations.length;
+                    return hasLocation && Number.isFinite(la) && Number.isFinite(ln)
+                      ? `${la.toFixed(5)}, ${ln.toFixed(5)}`
+                      : '위치 없음';
+                  })()}
+                  {draft.place.trim() && <span> · {draft.place.trim()}</span>}
+                  {(draft.lat !== draft._initLat || draft.lng !== draft._initLng) && (
+                    <span className="note-edit-loc-changed"> · 변경됨</span>
+                  )}
+                </span>
+              </div>
+              {destinationToggle}
             </div>
             <div className="place-loc-btns">
-              <button className="loc-btn" onClick={openLocSheet}>위치 변경 · 검색</button>
+              <button className="loc-btn" disabled={companyBusy} onClick={openLocSheet}>위치 변경 · 검색</button>
             </div>
           </div>
-          <button className="note-delete-link" onClick={deleteCurrentNote}>노트 삭제</button>
+          <button className="note-delete-link" disabled={companyBusy} onClick={deleteCurrentNote}>노트 삭제</button>
         </div>
       )}
 
@@ -1958,7 +2138,7 @@ export default function App() {
             </button>
             <button className={`nav-item${tab === 'notes' ? ' active' : ''}`} onClick={() => setTab('notes')}>
               <IconNote />
-              <span>문서</span>
+              <span>{memoListOpen ? '메모' : '문서'}</span>
             </button>
             <button className={`nav-item${tab === 'map' ? ' active' : ''}`} onClick={() => setTab('map')}>
               <IconMap />

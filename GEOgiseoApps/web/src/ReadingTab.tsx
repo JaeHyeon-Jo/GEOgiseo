@@ -4,7 +4,7 @@ import { ReadingContent } from './ReadingContent.js';
 import { isReaderBackSwipe, startReaderSwipe, type SwipeStart } from './reader-swipe.js';
 import { isWeeklyDocument, toggleWeeklyStar } from './weekly-stars.js';
 
-export function ReadingTab() {
+export function ReadingTab({ onOpenMemos }: { onOpenMemos?: () => void }) {
   const [folder, setFolder] = useState<ReadingFolder | null>(restoreReadingFolder);
   const [documents, setDocuments] = useState<ReadingDocument[]>([]);
   const [selected, setSelected] = useState<ReadingDocument | null>(null);
@@ -68,7 +68,12 @@ export function ReadingTab() {
     }}>
     <div className="tab-header">
       {selected ? <button className="vault-btn" disabled={savingStar} onClick={() => { setSelected(null); setStarError(''); }}>‹ 목록</button> : <strong>문서</strong>}
-      {!selected && <button className="vault-btn" onClick={() => void choose()} disabled={busy}>{folder ? '폴더 변경' : '폴더 선택'}</button>}
+      {!selected && (
+        <div className="vault-actions">
+          {onOpenMemos && <button type="button" className="vault-btn" onClick={onOpenMemos}>메모</button>}
+          <button className="vault-btn" onClick={() => void choose()} disabled={busy}>{folder ? '폴더 변경' : '폴더 선택'}</button>
+        </div>
+      )}
     </div>
     {selected ? <div className="reader-scroll">
       <h2>{selected.path.split('/').pop()?.replace(/\.md$/i, '')}</h2>

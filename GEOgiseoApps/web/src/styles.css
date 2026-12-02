@@ -1211,6 +1211,55 @@ button.link:hover {
   padding-bottom: 8px;
 }
 
+.compose-bar.with-destination {
+  gap: 5px;
+  padding-inline: 8px;
+}
+
+.compose-bar.with-destination .compose-loc {
+  min-height: 44px;
+  padding-inline: 4px;
+  gap: 3px;
+  font-size: clamp(12px, 3.75vw, 14px);
+}
+
+.compose-bar.with-destination .destination-toggle {
+  padding: 2px;
+}
+
+.compose-bar.with-destination .view-seg-btn {
+  min-width: 44px;
+  min-height: 40px;
+  padding-inline: 8px;
+}
+
+.destination-toggle {
+  flex-shrink: 0;
+}
+
+.destination-toggle .view-seg-btn {
+  min-width: 48px;
+  min-height: 36px;
+}
+
+.destination-toggle .view-seg-btn.active {
+  color: var(--accent);
+}
+
+button.files-export {
+  flex-shrink: 0;
+  align-self: flex-end;
+  min-height: 34px;
+  margin: 0 16px;
+}
+
+.company-save-status {
+  flex-shrink: 0;
+  padding: 3px 16px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
 .compose-btn {
   border: var(--glass-border);
   background: var(--glass-bg);
@@ -1787,10 +1836,16 @@ button.link.fse-copy:hover {
   flex: 0 0 96px;
 }
 
-/* 키보드가 떠 있으면 위치/삭제 줄을 숨겨 입력칸 공간 확보 */
-.note-editor.kb-open .note-edit-loc,
+/* 키보드 위에는 저장 위치 선택과 현재 위치 표시만 남긴다. */
+.note-editor.kb-open .note-edit-loc:not(.with-destination),
+.note-editor.kb-open .note-edit-loc .place-loc-btns,
 .note-editor.kb-open .note-delete-link {
   display: none;
+}
+
+.note-editor.kb-open .note-edit-loc.with-destination {
+  padding-top: 4px;
+  padding-bottom: 4px;
 }
 
 /* 메모 위치 변경 */
@@ -1806,6 +1861,18 @@ button.link.fse-copy:hover {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+.note-edit-loc-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.note-edit-loc-main .note-edit-loc-info > .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .note-edit-loc-icon { font-size: 14px; }
 .note-edit-loc-changed { color: var(--accent); font-weight: 600; }

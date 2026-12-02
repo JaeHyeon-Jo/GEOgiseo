@@ -1,6 +1,6 @@
 # GEOgiseo — AI 작업 맥락
 
-최종 갱신: 2026-11-09. 작업 전에 읽고 의미 있는 작업 후 갱신한다. 과거 변경 경위는 `CHANGELOG.md`에 기록한다.
+최종 갱신: 2026-12-02. 작업 전에 읽고 의미 있는 작업 후 갱신한다. 과거 변경 경위는 `CHANGELOG.md`에 기록한다.
 
 ## 프로젝트 목적
 
@@ -14,6 +14,7 @@
 | `packages/mcp-server` | 로컬 마크다운 Vault용 MCP 서버 |
 | `GEOgiseoApps/web/src` | React 화면, 노트 편집, Vault·위치·네이티브 지도·Watch 연결 |
 | `GEOgiseoApps/web/src/places.ts` | 즐겨찾기 JSON 검증·기존 앱 데이터 이관·보관함 저장/복원 |
+| `GEOgiseoApps/web/src/company-export.ts` | iPhone 회사 폴더 권한 복원, 메모 Markdown 내보내기 |
 | `GEOgiseoApps/web/ios/App/App` | iPhone 앱, WatchSessionManager·WatchBridgePlugin |
 | `GEOgiseoApps/web/ios/App/*Plugin.swift` | VaultAccess·NativeMap 네이티브 플러그인 |
 | `GEOgiseoApps/web/ios/App/GeoWatch Watch App` | Watch 메모·위치·단축어 |
@@ -44,9 +45,12 @@
 4. main 반영은 기존 Cloud 배포를 시작할 수 있다. PR Verify의 서명 없는 빌드·테스트와 구분한다.
 5. 기존 인수인계 `docs/XCODE_MACBOOK.md`는 이 파일로 통합했다. 오래된 임시 브랜치·`apps/web` 경로·iOS 신규 생성 안내를 현재 실행 절차로 갱신했다.
 6. 즐겨찾기는 연결한 보관함 루트의 `geogiseo-places.json`(`version: 1`, `places` 목록)을 원본으로 쓰고 기존 `localStorage` 키 `geogiseo-places`는 캐시로 유지한다. 파일이 없을 때만 앱 데이터를 이관하고 기존 파일(빈 목록 포함)이 있으면 파일을 우선한다. 읽기·파싱 오류 시 덮어쓰지 않으며 재시도 전 즐겨찾기 편집을 막는다. 보관함 미연결 상태는 앱 내부 저장만 한다. 폴더 변경 시 대상 파일을 불러오며, 대상 파일이 없으면 현재 캐시를 복사한다.
+7. iPhone 메모의 `개인 | 회사` 토글은 메모를 열 때마다 개인으로 시작하며 두 목적지 모두 `저장` 버튼을 사용한다. 회사 저장은 제목과 본문을 Markdown 한 건으로 내보낸다. 회사 폴더 북마크는 `geogiseo.company.folder`에 저장한다. 개인 보관함과 문서 폴더 권한은 각자의 기존 키를 사용하며 Watch 수신 큐는 개인 보관함에 기록한다.
 
 ## 현재 상태
 
+- `feature/company-onedrive-export`에 iPhone 회사 내보내기를 구현했다. 새 메모의 하단은 취소·위치·목적지·저장 순서로 한 줄에 표시한다. 회사 선택으로 저장한 새 메모는 회사 폴더에 생성하며 기존 메모는 회사에 사본을 만든다. 문서 탭의 `메모`에서 위치 없는 Watch 메모도 열 수 있다. 회사 저장 폴더는 설정에서 변경할 수 있고, 폴더 저장을 취소하거나 실패하면 `파일 앱으로 저장`을 표시한다.
+- 회사 내보내기의 서버 빌드·타입 검사·테스트와 iOS 자산 복사 및 플러그인 등록을 확인했다. 모의 iPhone 브라우저에서 위치 옆 토글, 개인 저장, Watch 큐 저장, 폴더 선택 취소, 회사 Markdown, 재시작 후 권한 재사용, 쓰기 실패 후 건별 파일 내보내기를 확인했다. iOS/Watch 원격 빌드·TestFlight·실기기 OneDrive는 미검증이다.
 - 사용자가 Watch 컴플리케이션 탭으로 입력창이 바로 열리는 것을 실기기에서 확인했다. 작업 브랜치 `fix/watch-recorded-feedback`에서 컴플리케이션 입력과 앱 마이크 입력의 저장·`기록됨` 표시를 통일했다. 표시와 취소·빈 입력 동작은 새 빌드에서 실기기 확인이 필요하다.
 - [PR #13](https://github.com/JaeHyeon-Jo/GEOgiseo/pull/13)을 main `f72df3f57ea3bcddeac0534b6f123a0422d84f44`에 squash 머지했다. 컴플리케이션은 WatchKit 시스템 텍스트 입력창을 직접 표시한다. 앱 활성화와 컨트롤러 준비를 기다리고, 취소·빈 입력은 저장하지 않으며 기존 WatchStore 경로로 위치와 함께 저장한다. 서버 검사 및 [Verify 42489896330](https://github.com/JaeHyeon-Jo/GEOgiseo/actions/runs/42489896330)의 웹 검사·iPhone/Watch 빌드·Watch 단위 테스트 통과. [Xcode Cloud](https://appstoreconnect.apple.com/teams/7b082e5e-b72d-483e-aef2-ba1ba57e9d43/apps/6829224561/ci/builds/26e654fc-198d-4a56-8870-0158555d6ab0)는 pending이고 TestFlight 및 워치 콜드·웜 실행, 입력창, 취소, 반복, 위치·저장 및 오프라인 전송은 실기기 미검증이다. 이전 방식의 호출 오류는 기록되지 않아 실제 실패 원인은 확인되지 않았다.
 - [PR #12](https://github.com/JaeHyeon-Jo/GEOgiseo/pull/12)를 main `d4713906f4d42e0bb57f85c70ce356b4d5a77724`에 squash 머지했다. 모든 Watch 컴플리케이션 형태에 마이크와 `기록`을 표시한다. 서버 검사 및 [Verify 42487565264](https://github.com/JaeHyeon-Jo/GEOgiseo/actions/runs/42487565264) 웹 검사·iPhone/Watch 빌드·Watch 단위 테스트 통과. [Xcode Cloud](https://appstoreconnect.apple.com/teams/7b082e5e-b72d-483e-aef2-ba1ba57e9d43/apps/6829224561/ci/builds/d0a18f1b-297a-4f4f-91cf-5dd308997b1e)는 pending. 실제 가독성·터치 영역·TestFlight는 미확인이다. 사용자는 직전 입력 자동 표시 시도가 기존과 같다고 보고했으나 실행한 설치 빌드와 원인은 미확인이다.
@@ -77,6 +81,7 @@
 
 ## 미확인 사항과 다음 일
 
+- iPhone 빌드에서 OneDrive 회사 계정으로 로그인한 뒤 파일 앱에 OneDrive를 표시한다. GEOgiseo 새 메모에 `테스트`를 적고 `회사`를 선택한 뒤 `저장`을 눌러 `업무 인박스`를 고른다. 회사 PC에서 `테스트.md`를 열고, 아이폰 앱을 다시 열어 폴더 선택 없이 다음 메모를 저장한다. 고정 폴더 쓰기가 막히면 `파일 앱으로 저장`을 확인한다.
 - Watch 실기기의 한 줄·모서리·직사각형·원형 슬롯에서 마이크만 보이고 탭하면 기록 화면이 열리는지 확인한다. 특히 watchOS가 직접 그리는 한 줄 슬롯의 표시를 확인한다.
 - 문서 폴더의 iCloud 접근·재시작 복원·변경/새로고침 및 Markdown 원문 가독성을 iPhone에서 검증한다. Watch 변경은 원격 Apple 빌드 후 실기기에서 컴플리케이션의 콜드/웜 실행, 입력 화면·받아쓰기 자동 시작 여부, 취소·반복·저장·오프라인 전송을 확인한다.
 

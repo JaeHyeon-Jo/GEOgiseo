@@ -28,19 +28,23 @@ export interface Vault extends PlacesFile {
 }
 
 // --- 네이티브(iOS) 플러그인 브릿지 ---
+type NoteWrite = { bookmark: string; path: string; content: string };
+
 interface VaultAccessPlugin {
   pickFolder(): Promise<{ bookmark: string; name: string }>;
   readNotes(options: { bookmark: string }): Promise<{
     notes: { path: string; content: string }[];
     bookmark?: string;
   }>;
-  writeNote(options: { bookmark: string; path: string; content: string }): Promise<{ bookmark?: string }>;
+  writeNote(options: NoteWrite & { keepBoth: true }): Promise<{ bookmark?: string; filename: string }>;
+  writeNote(options: NoteWrite): Promise<{ bookmark?: string }>;
+  exportNote(file: { filename: string; content: string }): Promise<{ filename: string }>;
   deleteNote(options: { bookmark: string; path: string }): Promise<{ bookmark?: string }>;
   readPlaces(options: { bookmark: string }): Promise<{ content: string | null; bookmark?: string }>;
   writePlaces(options: { bookmark: string; content: string }): Promise<{ bookmark?: string }>;
 }
 
-const VaultAccess = registerPlugin<VaultAccessPlugin>('VaultAccess');
+export const VaultAccess = registerPlugin<VaultAccessPlugin>('VaultAccess');
 
 const BOOKMARK_KEY = 'geogiseo.vault.bookmark';
 const NAME_KEY = 'geogiseo.vault.name';
