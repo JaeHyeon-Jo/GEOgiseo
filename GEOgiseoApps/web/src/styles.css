@@ -1260,6 +1260,36 @@ button.files-export {
   overflow-wrap: anywhere;
 }
 
+.company-mail-form,
+.company-mail-form label {
+  display: grid;
+  gap: 8px;
+}
+
+.company-mail-form label,
+.company-mail-form summary {
+  font-size: 14px;
+}
+
+.company-mail-form input {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  background: var(--canvas);
+  font-size: 16px;
+}
+
+.company-mail-form details label {
+  margin-top: 8px;
+}
+
+.company-mail-form p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .compose-btn {
   border: var(--glass-border);
   background: var(--glass-bg);

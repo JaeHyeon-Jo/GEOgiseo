@@ -15,6 +15,8 @@
 | `GEOgiseoApps/web/src` | React 화면, 노트 편집, Vault·위치·네이티브 지도·Watch 연결 |
 | `GEOgiseoApps/web/src/places.ts` | 즐겨찾기 JSON 검증·기존 앱 데이터 이관·보관함 저장/복원 |
 | `GEOgiseoApps/web/src/company-export.ts` | iPhone 회사 폴더 권한 복원, 메모 Markdown 내보내기 |
+| `GEOgiseoApps/web/src/company-mail.ts` | iPhone 회사 메일 설정, 로컬 발송 이력·재시도 |
+| `services/company-mail` | 연결 키와 수신 주소를 검증하고 Resend로 메모를 보내는 Node 서버 |
 | `GEOgiseoApps/web/ios/App/App` | iPhone 앱, WatchSessionManager·WatchBridgePlugin |
 | `GEOgiseoApps/web/ios/App/*Plugin.swift` | VaultAccess·NativeMap 네이티브 플러그인 |
 | `GEOgiseoApps/web/ios/App/GeoWatch Watch App` | Watch 메모·위치·단축어 |
@@ -46,9 +48,12 @@
 5. 기존 인수인계 `docs/XCODE_MACBOOK.md`는 이 파일로 통합했다. 오래된 임시 브랜치·`apps/web` 경로·iOS 신규 생성 안내를 현재 실행 절차로 갱신했다.
 6. 즐겨찾기는 연결한 보관함 루트의 `geogiseo-places.json`(`version: 1`, `places` 목록)을 원본으로 쓰고 기존 `localStorage` 키 `geogiseo-places`는 캐시로 유지한다. 파일이 없을 때만 앱 데이터를 이관하고 기존 파일(빈 목록 포함)이 있으면 파일을 우선한다. 읽기·파싱 오류 시 덮어쓰지 않으며 재시도 전 즐겨찾기 편집을 막는다. 보관함 미연결 상태는 앱 내부 저장만 한다. 폴더 변경 시 대상 파일을 불러오며, 대상 파일이 없으면 현재 캐시를 복사한다.
 7. iPhone 메모의 `개인 | 회사` 토글은 메모를 열 때마다 개인으로 시작하며 두 목적지 모두 `저장` 버튼을 사용한다. 회사 저장은 제목과 본문을 Markdown 한 건으로 내보낸다. 회사 폴더 북마크는 `geogiseo.company.folder`에 저장한다. 개인 보관함과 문서 폴더 권한은 각자의 기존 키를 사용하며 Watch 수신 큐는 개인 보관함에 기록한다.
+8. 회사 메일을 연결한 iPhone은 `회사 → 저장`에서 메일을 요청하고 제목·본문·`.md` 첨부를 보낸다. 이력은 기기에 먼저 저장하고 발송 서비스 접수 결과로 갱신한다. 실패나 응답 미확인 건은 같은 요청 ID로 23시간 동안 다시 시도할 수 있다. 회사 메일 미연결 시 기존 파일 저장 경로를 사용한다. 운영 서버 설정은 `docs/REMOTE_DEVELOPMENT.md`에 있다.
 
 ## 현재 상태
 
+- `feature/company-mail-and-recent-memos`에서 문서 탭에 `최근 메모`, `위클리·문서`, `회사 메일`을 표시한다. 새 개인 메모 저장 뒤 최근 목록을 열고, 회사 메일 요청 뒤에는 본문·수신 주소·접수 여부를 확인할 수 있는 이력으로 이동한다. 과거 파일 앱 내보내기에는 앱의 메일 이력이 없다. 운영 발신 도메인·발송 키·서버 주소 연결과 실수신은 미확인이다.
+- Watch 앱 마이크·컴플리케이션은 같은 시스템 입력창을 열며 입력을 받는 동안 측위한다. 저장 시 최근 5초 내 유효한 좌표와 이미 확보한 장소 이름을 사용한다. 측위를 기다리는 화면은 제거했다. Siri 단축어는 기존 1회 측위를 사용한다. Apple 빌드 및 Watch 입력창·실기기 측위는 아직 확인하지 않았다.
 - 실기기 제보에서 회사 OneDrive가 iOS 폴더 선택 화면에 비활성으로 표시됐고, 키보드가 열린 새 메모에서 취소를 두 번 눌러야 했다. `fix/ios-company-export-and-dismiss`에서는 회사 폴더를 설정에서 연결한 경우 직접 저장하고, 연결하지 않은 경우 `회사 → 저장`에서 iOS 파일 저장 화면을 바로 연다. 새 메모 취소와 기존 메모 닫기는 터치 시작에 처리한다. 서버 빌드·타입 검사·테스트·`ios:sync`와 모의 브라우저의 첫 터치, 폴더 연결 없는 저장, 저장 취소 시 본문 보존, 연결된 폴더 및 실패 후 파일 저장을 확인했다. 수정본의 Apple 원격 빌드·TestFlight·실기기 확인은 남았다.
 - `feature/company-onedrive-export`에 iPhone 회사 내보내기를 구현했다. 새 메모의 하단은 취소·위치·목적지·저장 순서로 한 줄에 표시한다. 회사 선택으로 저장한 새 메모는 회사 폴더에 생성하며 기존 메모는 회사에 사본을 만든다. 문서 탭의 `메모`에서 위치 없는 Watch 메모도 열 수 있다. 회사 저장 폴더는 설정에서 변경할 수 있고, 폴더 저장을 취소하거나 실패하면 `파일 앱으로 저장`을 표시한다.
 - 회사 내보내기의 서버 빌드·타입 검사·테스트와 iOS 자산 복사 및 플러그인 등록을 확인했다. 모의 iPhone 브라우저에서 위치 옆 토글, 개인 저장, Watch 큐 저장, 폴더 선택 취소, 회사 Markdown, 재시작 후 권한 재사용, 쓰기 실패 후 건별 파일 내보내기를 확인했다. iOS/Watch 원격 빌드·TestFlight·실기기 OneDrive는 미검증이다.
