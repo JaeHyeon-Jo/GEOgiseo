@@ -830,6 +830,17 @@ export default function App() {
     if (tab === 'new') setTab('notes');
   }
 
+  function closeDraftOnPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
+    if (e.button !== 0 || !e.isPrimary) return;
+    // iOS 키보드가 내려가면서 버튼이 이동하기 전에 편집기를 닫는다.
+    e.preventDefault();
+    closeDraft();
+  }
+
+  function closeDraftFromKeyboard(e: React.MouseEvent<HTMLButtonElement>) {
+    if (e.detail === 0) closeDraft();
+  }
+
   async function locateMe() {
     setError(null);
     setLocating(true);
@@ -950,6 +961,7 @@ export default function App() {
   async function runCompanyAction(action: 'save' | 'files' | 'choose-folder') {
     if (savingRef.current) return;
     if (action !== 'choose-folder' && (draft?.destination !== 'company' || (tab === 'new' && !draft.body.trim()))) return;
+    const folder = action === 'save' ? companyFolder : null;
     savingRef.current = true;
     setCompanyBusy(true);
     setCompanySaved('');
@@ -961,19 +973,12 @@ export default function App() {
       }
       if (!draft) return;
       const file = companyMarkdown(draft.title, bodyWithAppend(draft));
-      let filename: string;
-      if (action === 'files') {
-        filename = await exportMemoToFiles(file);
-      } else {
-        const folder = companyFolder ?? await pickCompanyFolder();
-        setCompanyFolder(folder);
-        filename = await writeCompanyMemo(folder, file);
-      }
+      const filename = folder ? await writeCompanyMemo(folder, file) : await exportMemoToFiles(file);
       setOfferFilesExport(false);
       setCompanySaved(filename);
       if (tab === 'new') closeDraft();
     } catch (e) {
-      if (action === 'save') setOfferFilesExport(true);
+      if (folder) setOfferFilesExport(true);
       if ((e as { code?: string })?.code !== 'CANCELLED') {
         const message = e instanceof Error ? e.message : String(e);
         setError(`${action === 'choose-folder' ? '회사 폴더 선택' : '메모 내보내기'} 실패 · ${message}`);
@@ -1663,8 +1668,8 @@ export default function App() {
               type="button"
               className="compose-btn compose-cancel"
               disabled={companyBusy}
-              onPointerDown={e => e.preventDefault()}
-              onClick={closeDraft}
+              onPointerDown={closeDraftOnPointerDown}
+              onClick={closeDraftFromKeyboard}
             >취소</button>
             <button
               type="button"
@@ -1798,7 +1803,7 @@ export default function App() {
               <div className="settings-section">
                 <div className="settings-label">회사 저장 폴더</div>
                 <div className="vault-row">
-                  <span className="vault-info">{companyFolder?.name ?? '연결된 폴더 없음'}</span>
+                  <span className="vault-info">{companyFolder?.name ?? '파일 앱에서 매번 선택'}</span>
                   <button type="button" className="vault-btn" disabled={companyBusy} onClick={() => void runCompanyAction('choose-folder')}>
                     {companyFolder ? '변경' : '폴더 연결'}
                   </button>
@@ -1871,7 +1876,13 @@ export default function App() {
           }
         >
           <div className="fse-header">
-            <button type="button" className="link fse-cancel" disabled={companyBusy} onPointerDown={e => e.preventDefault()} onClick={closeDraft}>닫기</button>
+            <button
+              type="button"
+              className="link fse-cancel"
+              disabled={companyBusy}
+              onPointerDown={closeDraftOnPointerDown}
+              onClick={closeDraftFromKeyboard}
+            >닫기</button>
             <span className="note-edit-title">
               {distinctTitle(draft)
                 || (draft.base?.capturedAt ? `${fmtDateHeader(draft.base.capturedAt)} ${fmtTime(draft.base.capturedAt)}` : '메모')}
