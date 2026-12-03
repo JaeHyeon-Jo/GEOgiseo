@@ -433,6 +433,11 @@ button.link.map-period-reset {
   flex-shrink: 0;
 }
 
+.compose-header {
+  justify-content: flex-end;
+  padding-bottom: 0;
+}
+
 .fse-title {
   font-size: 17px;
   font-weight: 600;
@@ -471,6 +476,7 @@ button.link.fse-cancel:hover {
   border-radius: 9999px;
   box-shadow: 0 4px 14px rgba(0, 122, 255, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.25);
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 .fse-save:hover {
@@ -479,6 +485,13 @@ button.link.fse-cancel:hover {
 
 .fse-save:active {
   transform: scale(0.95);
+}
+
+.fse-company-save {
+  min-height: 44px;
+  padding-inline: 14px;
+  font-size: 15px;
+  white-space: nowrap;
 }
 
 .fse-subject {
@@ -1211,48 +1224,6 @@ button.link:hover {
   padding-bottom: 8px;
 }
 
-.compose-bar.with-destination {
-  gap: 5px;
-  padding-inline: 8px;
-}
-
-.compose-bar.with-destination .compose-loc {
-  min-height: 44px;
-  padding-inline: 4px;
-  gap: 3px;
-  font-size: clamp(12px, 3.75vw, 14px);
-}
-
-.compose-bar.with-destination .destination-toggle {
-  padding: 2px;
-}
-
-.compose-bar.with-destination .view-seg-btn {
-  min-width: 44px;
-  min-height: 40px;
-  padding-inline: 8px;
-}
-
-.destination-toggle {
-  flex-shrink: 0;
-}
-
-.destination-toggle .view-seg-btn {
-  min-width: 48px;
-  min-height: 36px;
-}
-
-.destination-toggle .view-seg-btn.active {
-  color: var(--accent);
-}
-
-button.files-export {
-  flex-shrink: 0;
-  align-self: flex-end;
-  min-height: 34px;
-  margin: 0 16px;
-}
-
 .company-save-status {
   flex-shrink: 0;
   padding: 3px 16px;
@@ -1260,34 +1231,17 @@ button.files-export {
   overflow-wrap: anywhere;
 }
 
-.company-mail-form,
-.company-mail-form label {
-  display: grid;
-  gap: 8px;
+.company-file-entry strong {
+  overflow-wrap: anywhere;
 }
 
-.company-mail-form label,
-.company-mail-form summary {
+.past-company-mail {
+  margin-top: 16px;
   font-size: 14px;
 }
 
-.company-mail-form input {
-  width: 100%;
-  min-width: 0;
-  padding: 9px 12px;
-  border: 1px solid var(--divider);
-  border-radius: 10px;
-  background: var(--canvas);
-  font-size: 16px;
-}
-
-.company-mail-form details label {
-  margin-top: 8px;
-}
-
-.company-mail-form p {
-  margin: 0;
-  overflow-wrap: anywhere;
+.past-company-mail summary {
+  cursor: pointer;
 }
 
 .compose-btn {
@@ -1676,15 +1630,19 @@ button.files-export {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  padding: 0 8px;
+  padding: 0 4px;
 }
 
-/* 헤더 우측 액션 (복사 + 저장) */
 .fse-actions {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.note-editor button.fse-cancel,
+.note-editor .fse-save:not(.fse-company-save) {
+  padding-inline: 12px;
 }
 
 button.link.fse-copy {
@@ -1866,16 +1824,9 @@ button.link.fse-copy:hover {
   flex: 0 0 96px;
 }
 
-/* 키보드 위에는 저장 위치 선택과 현재 위치 표시만 남긴다. */
-.note-editor.kb-open .note-edit-loc:not(.with-destination),
-.note-editor.kb-open .note-edit-loc .place-loc-btns,
+.note-editor.kb-open .note-edit-loc,
 .note-editor.kb-open .note-delete-link {
   display: none;
-}
-
-.note-editor.kb-open .note-edit-loc.with-destination {
-  padding-top: 4px;
-  padding-bottom: 4px;
 }
 
 /* 메모 위치 변경 */
@@ -1893,13 +1844,7 @@ button.link.fse-copy:hover {
   gap: 6px;
   min-width: 0;
 }
-.note-edit-loc-main {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-.note-edit-loc-main .note-edit-loc-info > .muted {
+.note-edit-loc-info > .muted {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

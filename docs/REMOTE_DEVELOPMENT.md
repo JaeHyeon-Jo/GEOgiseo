@@ -62,7 +62,9 @@ main 반영 후 커밋의 `GEOgiseo | GEOgiseo` 상태와 연결된 Cloud 빌드
 
 공식 참고: [Xcode Cloud 최초 설정](https://developer.apple.com/documentation/xcode/configuring-your-first-xcode-cloud-workflow), [배포 워크플로](https://developer.apple.com/documentation/xcode/creating-a-workflow-that-builds-your-app-for-distribution), [GitHub 실행기](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run).
 
-## 회사 메일 발송 서버
+## 이전 앱 버전의 회사 메일 발송 서버
+
+현재 앱의 `회사 저장`은 iOS 파일 저장 화면을 열며, 아래는 PR #18에서 제공한 앱과 독립 발송 서비스의 연결 방법이다.
 
 [Resend에서 발신 도메인을 확인](https://resend.com/docs/dashboard/domains/introduction)한 뒤 서버의 Git 제외 환경 파일에 아래 값을 저장한다. 발송 서비스 키는 서버 환경에 두고, 아이폰에는 받는 주소와 서버 URL, 이 서비스 전용 연결 키를 입력한다.
 
