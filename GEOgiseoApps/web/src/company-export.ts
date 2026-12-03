@@ -1,48 +1,39 @@
-import { Capacitor } from '@capacitor/core';
 import { slugify } from './notes.js';
 import { VaultAccess } from './vault.js';
 
-type CompanyFolder = { bookmark: string; name: string };
 type MarkdownFile = { filename: string; content: string };
+type SavedCompanyFile = { filename: string; savedAt: number };
 
-const folderKey = 'geogiseo.company.folder';
+const historyKey = 'geogiseo.company.files';
 
-export function restoreCompanyFolder(): CompanyFolder | null {
-  if (Capacitor.getPlatform() !== 'ios') return null;
+export function loadCompanyFileHistory(): SavedCompanyFile[] {
   try {
-    const folder = JSON.parse(localStorage.getItem(folderKey) ?? 'null');
-    return typeof folder?.bookmark === 'string' && typeof folder.name === 'string' ? folder : null;
+    const entries = JSON.parse(localStorage.getItem(historyKey) ?? '[]');
+    return Array.isArray(entries) ? entries.filter(entry =>
+      typeof entry?.filename === 'string' && Number.isFinite(entry.savedAt),
+    ) : [];
   } catch {
-    return null;
+    return [];
   }
 }
 
-export async function pickCompanyFolder(): Promise<CompanyFolder> {
-  const folder = await VaultAccess.pickFolder();
-  localStorage.setItem(folderKey, JSON.stringify(folder));
-  return folder;
-}
-
-export async function writeCompanyMemo(folder: CompanyFolder, file: MarkdownFile): Promise<string> {
-  const result = await VaultAccess.writeNote({
-    bookmark: folder.bookmark, path: file.filename, content: file.content, keepBoth: true,
-  });
-  if (result.bookmark) {
-    folder.bookmark = result.bookmark;
-    localStorage.setItem(folderKey, JSON.stringify(folder));
-  }
-  return result.filename;
+export function recordCompanyFile(filename: string): SavedCompanyFile[] {
+  const entries = [{ filename, savedAt: Date.now() }, ...loadCompanyFileHistory()];
+  localStorage.setItem(historyKey, JSON.stringify(entries));
+  return entries;
 }
 
 export async function exportMemoToFiles(file: MarkdownFile): Promise<string> {
   return (await VaultAccess.exportNote(file)).filename;
 }
 
-export function companyMarkdown(title: string, body: string): MarkdownFile {
+export function companyFileMarkdown(title: string, body: string, savedAt = new Date()): MarkdownFile {
   const heading = title.trim().replace(/\s*[\r\n]+\s*/g, ' ');
   const firstLine = body.split(/\r?\n/).find(line => line.trim())?.trim()
     .replace(/^#{1,6}\s+/, '').replace(/\s+#+$/, '').trim();
-  let stem = slugify((heading || firstLine || '메모').normalize('NFC')).replace(/[\uD800-\uDBFF]$/, '');
+  let stem = slugify((heading || firstLine || '메모').normalize('NFC'));
+  // iOS 파일 제공자와 Windows 앱이 한글 파일명을 서로 다른 형태로 정규화할 수 있다.
+  if (!/^[a-z0-9-]+$/.test(stem)) stem = `memo-${savedAt.toISOString().replace(/[:.]/g, '-')}`;
   if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(stem)) stem = `memo-${stem}`;
   const escapedTitle = heading.replace(/[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/g, '\\$&');
   const content = heading && firstLine !== heading ? `# ${escapedTitle}\n\n${body}` : body;

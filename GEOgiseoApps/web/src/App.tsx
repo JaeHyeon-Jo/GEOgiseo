@@ -7,14 +7,10 @@ import {
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { Keyboard } from '@capacitor/keyboard';
 import {
-  companyMarkdown, exportMemoToFiles, pickCompanyFolder, restoreCompanyFolder, writeCompanyMemo,
+  companyFileMarkdown, exportMemoToFiles, loadCompanyFileHistory, recordCompanyFile,
 } from './company-export.js';
-import { CompanyMailForm, CompanyMailHistory } from './CompanyMail.js';
-import {
-  canRetryCompanyMail, clearCompanyMailSettings, createCompanyMailEntry, loadCompanyMailHistory,
-  loadCompanyMailSettings, saveCompanyMailEntry, saveCompanyMailSettings, sendCompanyMail,
-  type CompanyMailEntry, type CompanyMailSettings,
-} from './company-mail.js';
+import { CompanyMailHistory } from './CompanyMail.js';
+import { loadCompanyMailHistory } from './company-mail.js';
 import { getCurrentFix, getQuickFix } from './geolocation.js';
 import { noteFilenameByTimePlace, uniquePath } from './notes.js';
 import { isVaultSupported, pickVault, restoreVault, type Vault } from './vault.js';
@@ -25,9 +21,8 @@ import { loadPlaces, cachePlaces, restorePlaces, persistPlaces, type FavoritePla
 
 // ── Types ─────────────────────────────────────────────────
 type Tab = 'new' | 'map' | 'notes' | 'settings';
-type DocumentView = 'memos' | 'reading' | 'mail';
+type DocumentView = 'memos' | 'reading' | 'company';
 type Source = { kind: 'none' } | { kind: 'sample' } | { kind: 'folder'; vault: Vault; name: string };
-type SaveDestination = 'personal' | 'company';
 const companyExportSupported = Capacitor.getPlatform() === 'ios';
 
 interface Draft {
@@ -39,7 +34,6 @@ interface Draft {
   tags: string;
   body: string;
   appendBody: string;
-  destination?: SaveDestination;
   _initBody: string; // 변경 감지용 — 노트를 열었을 때의 body
   _initLat: string;  // 변경 감지용 — 노트를 열었을 때의 좌표
   _initLng: string;
@@ -141,25 +135,32 @@ function bodyWithAppend(draft: Draft): string {
     : draft.body;
 }
 
-function DestinationToggle({ value, disabled, onChange }: {
-  value: SaveDestination;
-  disabled: boolean;
-  onChange: (value: SaveDestination) => void;
+function EditorActionButton({ keyboardOpen, onAction, ...props }: {
+  keyboardOpen: boolean;
+  onAction: () => void;
+  className: string;
+  disabled?: boolean;
+  children: string;
 }) {
+  const touchHandled = useRef(false);
   return (
-    <div className="view-seg destination-toggle" role="group" aria-label="메모 저장 위치">
-      {(['personal', 'company'] as const).map(destination => (
-        <button
-          key={destination}
-          type="button"
-          className={`view-seg-btn${value === destination ? ' active' : ''}`}
-          aria-pressed={value === destination}
-          disabled={disabled}
-          onPointerDown={e => e.preventDefault()}
-          onClick={() => onChange(destination)}
-        >{destination === 'personal' ? '개인' : '회사'}</button>
-      ))}
-    </div>
+    <button
+      {...props}
+      type="button"
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        touchHandled.current = event.pointerType === 'touch'
+          && (keyboardOpen || document.activeElement instanceof HTMLTextAreaElement);
+        // 키보드가 먼저 접히면 하단 버튼이 이동해 iOS가 click을 전달하지 않을 수 있다.
+        if (touchHandled.current) onAction();
+      }}
+      onClick={event => {
+        const alreadyHandled = touchHandled.current && event.detail !== 0;
+        touchHandled.current = false;
+        if (!alreadyHandled) onAction();
+      }}
+    />
   );
 }
 
@@ -607,16 +608,13 @@ export default function App() {
   const [locFresh, setLocFresh] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [companyFolder, setCompanyFolder] = useState(restoreCompanyFolder);
-  const [mailSettings, setMailSettings] = useState(() => companyExportSupported ? loadCompanyMailSettings() : null);
-  const [mailHistory, setMailHistory] = useState<CompanyMailEntry[] | null>(() => {
+  const [mailHistory] = useState(() => {
     if (!companyExportSupported) return [];
     try { return loadCompanyMailHistory(); } catch { return null; }
   });
-  const [sendingMailId, setSendingMailId] = useState<string | null>(null);
-  const [companyBusy, setCompanyBusy] = useState(false);
+  const [companyFiles, setCompanyFiles] = useState(() => companyExportSupported ? loadCompanyFileHistory() : []);
+  const [saving, setSaving] = useState(false);
   const [companySaved, setCompanySaved] = useState('');
-  const [offerFilesExport, setOfferFilesExport] = useState(false);
   const [documentView, setDocumentView] = useState<DocumentView>('memos');
   const [locating, setLocating] = useState(false);
   const [favoritePlaces, setFavoritePlaces] = useState<FavoritePlace[]>(loadPlaces);
@@ -826,14 +824,12 @@ export default function App() {
   }
 
   function selectNote(path: string) {
-    setOfferFilesExport(false);
     setSelectedPath(path);
     const n = notes.find((x) => x.path === path);
     if (n) { setDraft(draftFromNote(n)); setExistingMode('preview'); }
   }
 
   function newNote() {
-    setOfferFilesExport(false);
     setSelectedPath(null);
     setDraft(emptyDraft(myLocation ?? queryPoint ?? SEOUL));
   }
@@ -841,13 +837,6 @@ export default function App() {
   function closeDraft() {
     setDraft(null);
     if (tab === 'new') setTab('notes');
-  }
-
-  function closeDraftOnPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
-    if (e.button !== 0 || !e.isPrimary) return;
-    e.preventDefault();
-    // 키보드가 떠 있을 때만 위치가 바뀌기 전에 편집기를 닫는다.
-    if (keyboardH > 0) closeDraft();
   }
 
   async function locateMe() {
@@ -967,92 +956,30 @@ export default function App() {
     if (await deleteNoteByPath(draft.base.path)) closeDraft();
   }
 
-  function updateMailSettings(value: CompanyMailSettings | null) {
-    setError(null);
-    try {
-      if (value) {
-        setMailSettings(saveCompanyMailSettings(value));
-      } else {
-        clearCompanyMailSettings();
-        setMailSettings(null);
-      }
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-
-  async function deliverCompanyMail(entry: CompanyMailEntry, settings: CompanyMailSettings) {
-    setSendingMailId(entry.id);
-    try {
-      let result: CompanyMailEntry;
-      try {
-        await sendCompanyMail(entry, settings);
-        result = { ...entry, status: 'accepted', acceptedAt: Date.now(), error: undefined };
-      } catch (e) {
-        const message = e instanceof TypeError || (e as Error)?.name === 'AbortError'
-          ? '네트워크 연결을 확인한 뒤 다시 시도해 주세요.'
-          : (e as Error).message;
-        result = { ...entry, status: 'failed', error: message };
-      }
-      setMailHistory(saveCompanyMailEntry(result));
-    } finally {
-      setSendingMailId(null);
-    }
-  }
-
-  async function retryCompanyMail(entry: CompanyMailEntry) {
-    if (!mailSettings || savingRef.current || !canRetryCompanyMail(entry, mailSettings)) return;
+  async function saveCompanyFile() {
+    if (!draft || savingRef.current || (tab === 'new' && !draft.body.trim())) return;
     savingRef.current = true;
-    setCompanyBusy(true);
-    setError(null);
-    try {
-      await deliverCompanyMail(entry, mailSettings);
-    } catch (e) {
-      setError(`메일 이력 저장 실패 · ${(e as Error).message}`);
-    } finally {
-      setCompanyBusy(false);
-      savingRef.current = false;
-    }
-  }
-
-  async function runCompanyAction(action: 'save' | 'files' | 'choose-folder') {
-    if (savingRef.current) return;
-    if (action !== 'choose-folder' && (draft?.destination !== 'company' || (tab === 'new' && !draft.body.trim()))) return;
-    const email = action === 'save' ? mailSettings : null;
-    const folder = action === 'save' && !email ? companyFolder : null;
-    savingRef.current = true;
-    setCompanyBusy(true);
+    setSaving(true);
     setCompanySaved('');
     setError(null);
     try {
-      if (action === 'choose-folder') {
-        setCompanyFolder(await pickCompanyFolder());
-        return;
-      }
-      if (!draft) return;
-      const body = bodyWithAppend(draft);
-      if (email) {
-        const entry = createCompanyMailEntry(email, draft.title, body);
-        setMailHistory(saveCompanyMailEntry(entry));
-        setDraft(null);
-        setTab('notes');
-        setDocumentView('mail');
-        await deliverCompanyMail(entry, email);
-        return;
-      }
-      const file = companyMarkdown(draft.title, body);
-      const filename = folder ? await writeCompanyMemo(folder, file) : await exportMemoToFiles(file);
-      setOfferFilesExport(false);
+      const file = companyFileMarkdown(draft.title, bodyWithAppend(draft));
+      if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+      const filename = await exportMemoToFiles(file);
       setCompanySaved(filename);
       if (tab === 'new') closeDraft();
+      try {
+        setCompanyFiles(recordCompanyFile(filename));
+      } catch {
+        setError('파일을 저장했지만 회사 저장 이력을 기록하지 못했어요.');
+      }
     } catch (e) {
-      if (folder) setOfferFilesExport(true);
       if ((e as { code?: string })?.code !== 'CANCELLED') {
         const message = e instanceof Error ? e.message : String(e);
-        setError(`${email ? '메일 이력 저장' : action === 'choose-folder' ? '회사 폴더 선택' : '메모 내보내기'} 실패 · ${message}`);
+        setError(`메모 내보내기 실패 · ${message}`);
       }
     } finally {
-      setCompanyBusy(false);
+      setSaving(false);
       savingRef.current = false;
     }
   }
@@ -1061,10 +988,6 @@ export default function App() {
     if (!draft || savingRef.current) return;
     const isNew = tab === 'new';
     if (!draft.body.trim() && isNew) return; // 내용 없으면 저장 안 함
-    if (draft.destination === 'company') {
-      await runCompanyAction('save');
-      return;
-    }
     setError(null);
     const lat = Number(draft.lat);
     const lng = Number(draft.lng);
@@ -1121,6 +1044,7 @@ export default function App() {
     };
 
     savingRef.current = true;
+    setSaving(true);
     try {
       if (source.kind === 'folder') {
         await source.vault.write(note);
@@ -1144,6 +1068,7 @@ export default function App() {
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      setSaving(false);
       savingRef.current = false;
     }
   }
@@ -1596,27 +1521,16 @@ export default function App() {
   // ── Render ────────────────────────────────────────────
   const indicatorIndex = tab === 'new' ? 0 : tab === 'notes' ? 1 : tab === 'map' ? 2 : 3;
   const isEditingExistingPlace = placeForm ? favoritePlaces.some((p) => p.id === placeForm.id) : false;
-  const destination = draft?.destination ?? 'personal';
-  const destinationToggle = companyExportSupported && (
-    <DestinationToggle value={destination} disabled={companyBusy} onChange={next => {
-      if (next === destination) return;
-      setDraft(current => current && { ...current, destination: next });
-      setOfferFilesExport(false);
-      setError(null);
-    }} />
+  const companySaveButton = companyExportSupported && (
+    <EditorActionButton
+      className="fse-save fse-company-save"
+      keyboardOpen={keyboardH > 0}
+      disabled={saving || (tab === 'new' && !draft?.body.trim())}
+      onAction={() => void saveCompanyFile()}
+    >회사 저장</EditorActionButton>
   );
-  const companySaveFeedback = destination === 'company' && (
-    <>
-      {companySaved && <div className="company-save-status muted small" role="status">{companySaved} 저장됨</div>}
-      {offerFilesExport && (
-        <button
-          type="button"
-          className="link files-export"
-          disabled={companyBusy || (tab === 'new' && !draft?.body.trim())}
-          onClick={() => void runCompanyAction('files')}
-        >파일 앱으로 저장</button>
-      )}
-    </>
+  const companySaveFeedback = companySaved && (
+    <div className="company-save-status muted small" role="status">{companySaved} 저장됨</div>
   );
   const renderSelectableMemo = (note: LocationNote) => {
     if (!note.path) return null;
@@ -1629,7 +1543,7 @@ export default function App() {
     );
   };
   const documentViews: [DocumentView, string][] = [['memos', '최근 메모'], ['reading', '위클리·문서']];
-  if (companyExportSupported) documentViews.push(['mail', '회사 메일']);
+  if (companyExportSupported) documentViews.push(['company', '회사 저장 이력']);
   const documentNavigation = (
     <div className="note-view-controls">
       <div className="view-seg" role="group" aria-label="문서 목록 선택">
@@ -1735,30 +1649,29 @@ export default function App() {
                 : undefined
           }
         >
+          {companySaveButton && <div className="fse-header compose-header">{companySaveButton}</div>}
           <textarea
             ref={newNoteInputRef}
             className="fse-body fse-body-full"
             value={draft.body}
-            readOnly={companyBusy}
+            readOnly={saving}
             onChange={(e) => setDraft({ ...draft, body: e.target.value })}
             onKeyDown={(e) => handleListEnter(e, draft.body, (next) => setDraft({ ...draft, body: next }))}
             placeholder="무슨 생각이든 적어보세요…"
             autoFocus
           />
           {/* 하단 액션바 — 에디터가 키보드 위 영역에 맞춰지므로 흐름상 맨 아래 = 키보드 바로 위 */}
-          {companySaveFeedback}
-          <div className={`compose-bar${companyExportSupported ? ' with-destination' : ''}`}>
-            <button
-              type="button"
+          <div className="compose-bar">
+            <EditorActionButton
               className="compose-btn compose-cancel"
-              disabled={companyBusy}
-              onPointerDown={closeDraftOnPointerDown}
-              onClick={closeDraft}
-            >취소</button>
+              keyboardOpen={keyboardH > 0}
+              disabled={saving}
+              onAction={closeDraft}
+            >취소</EditorActionButton>
             <button
               type="button"
               className="compose-loc"
-              disabled={companyBusy}
+              disabled={saving}
               onPointerDown={e => e.preventDefault()}
               onClick={openLocSheet}
             >
@@ -1768,15 +1681,12 @@ export default function App() {
               )}
               <span className="compose-loc-name">{draft.place.trim() || captureLocName}</span>
             </button>
-            {destinationToggle}
-            <button
-              type="button"
+            <EditorActionButton
               className="compose-btn compose-save"
-              disabled={!draft.body.trim() || companyBusy}
-              aria-busy={companyBusy}
-              onPointerDown={e => e.preventDefault()}
-              onClick={() => void saveDraft()}
-            >저장</button>
+              keyboardOpen={keyboardH > 0}
+              disabled={!draft.body.trim() || saving}
+              onAction={() => void saveDraft()}
+            >저장</EditorActionButton>
           </div>
         </div>
       )}
@@ -1829,10 +1739,20 @@ export default function App() {
           <div className="tab-pane">
             <div className="tab-header"><strong>문서</strong></div>
             {documentNavigation}
-            {documentView === 'mail' ? (
+            {documentView === 'company' ? (
               <div className="reader-scroll">
-                <CompanyMailHistory entries={mailHistory} settings={mailSettings} activeId={sendingMailId}
-                  busy={companyBusy} onRetry={entry => void retryCompanyMail(entry)} />
+                {companyFiles.length ? companyFiles.map(({ filename, savedAt }, index) => (
+                  <div key={`${savedAt}-${index}`} className="reader-item company-file-entry">
+                    <strong>{filename}</strong>
+                    <span>{new Date(savedAt).toLocaleString('ko')}</span>
+                  </div>
+                )) : <p className="muted">회사 파일 저장 이력이 없어요.</p>}
+                {(mailHistory === null || mailHistory.length > 0) && (
+                  <details className="past-company-mail">
+                    <summary>이전 메일 이력</summary>
+                    <CompanyMailHistory entries={mailHistory} />
+                  </details>
+                )}
               </div>
             ) : (
               <>
@@ -1889,26 +1809,6 @@ export default function App() {
                 </div>
               )}
             </div>
-
-            {companyExportSupported && (
-              <div className="settings-section">
-                <div className="settings-label">회사 메일</div>
-                <CompanyMailForm settings={mailSettings} disabled={companyBusy}
-                  onSave={updateMailSettings} onClear={() => updateMailSettings(null)} />
-              </div>
-            )}
-
-            {companyExportSupported && !mailSettings && (
-              <div className="settings-section">
-                <div className="settings-label">회사 저장 폴더</div>
-                <div className="vault-row">
-                  <span className="vault-info">{companyFolder?.name ?? '파일 앱에서 매번 선택'}</span>
-                  <button type="button" className="vault-btn" disabled={companyBusy} onClick={() => void runCompanyAction('choose-folder')}>
-                    {companyFolder ? '변경' : '폴더 연결'}
-                  </button>
-                </div>
-              </div>
-            )}
 
             <div className="settings-section">
               <div className="settings-label">즐겨찾기 장소</div>
@@ -1975,13 +1875,12 @@ export default function App() {
           }
         >
           <div className="fse-header">
-            <button
-              type="button"
+            <EditorActionButton
               className="link fse-cancel"
-              disabled={companyBusy}
-              onPointerDown={closeDraftOnPointerDown}
-              onClick={closeDraft}
-            >닫기</button>
+              keyboardOpen={keyboardH > 0}
+              disabled={saving}
+              onAction={closeDraft}
+            >닫기</EditorActionButton>
             <span className="note-edit-title">
               {distinctTitle(draft)
                 || (draft.base?.capturedAt ? `${fmtDateHeader(draft.base.capturedAt)} ${fmtTime(draft.base.capturedAt)}` : '메모')}
@@ -1996,14 +1895,13 @@ export default function App() {
               >
                 {copied ? '복사됨' : '복사'}
               </button>
-              <button
-                type="button"
+              <EditorActionButton
                 className="fse-save"
-                disabled={companyBusy}
-                aria-busy={companyBusy}
-                onPointerDown={e => e.preventDefault()}
-                onClick={() => void saveDraft()}
-              >저장</button>
+                keyboardOpen={keyboardH > 0}
+                disabled={saving}
+                onAction={() => void saveDraft()}
+              >저장</EditorActionButton>
+              {companySaveButton}
             </div>
           </div>
           {/* 기존 본문 — 기본은 읽기 전용 미리보기. 탭하면 크게 펼쳐 읽기, '편집'을 눌러야 수정. */}
@@ -2012,7 +1910,7 @@ export default function App() {
               <textarea
                 className="note-edit-existing"
                 value={draft.body}
-                readOnly={companyBusy}
+                readOnly={saving}
                 onChange={(e) => setDraft({ ...draft, body: e.target.value })}
                 onKeyDown={(e) => handleListEnter(e, draft.body, (next) => setDraft({ ...draft, body: next }))}
                 placeholder="내용을 입력하세요"
@@ -2036,11 +1934,11 @@ export default function App() {
             )}
             <div className="note-existing-actions">
               {existingMode === 'read' && (
-                <button className="link small" disabled={companyBusy} onClick={collapseToAppend}>접기</button>
+                <button className="link small" disabled={saving} onClick={collapseToAppend}>접기</button>
               )}
               <button
                 className="link small"
-                disabled={companyBusy}
+                disabled={saving}
                 onClick={() => (existingMode === 'edit' ? collapseToAppend() : setExistingMode('edit'))}
               >{existingMode === 'edit' ? '완료' : '편집'}</button>
             </div>
@@ -2054,7 +1952,7 @@ export default function App() {
             ref={appendInputRef}
             className="note-edit-append"
             value={draft.appendBody}
-            readOnly={companyBusy}
+            readOnly={saving}
             onChange={(e) => setDraft({ ...draft, appendBody: e.target.value })}
             onKeyDown={(e) => handleListEnter(e, draft.appendBody, (next) => setDraft({ ...draft, appendBody: next }))}
             placeholder="이어서 기록…"
@@ -2062,31 +1960,28 @@ export default function App() {
           />
           {/* 위치 변경 */}
           {companySaveFeedback}
-          <div className={`note-edit-loc${companyExportSupported ? ' with-destination' : ''}`}>
-            <div className="note-edit-loc-main">
-              <div className="note-edit-loc-info">
-                <span className="note-edit-loc-icon">📍</span>
-                <span className="muted small">
-                  {(() => {
-                    const la = Number(draft.lat), ln = Number(draft.lng);
-                    const hasLocation = draft.locManual || draft.base?.location || draft.base?.locations.length;
-                    return hasLocation && Number.isFinite(la) && Number.isFinite(ln)
-                      ? `${la.toFixed(5)}, ${ln.toFixed(5)}`
-                      : '위치 없음';
-                  })()}
-                  {draft.place.trim() && <span> · {draft.place.trim()}</span>}
-                  {(draft.lat !== draft._initLat || draft.lng !== draft._initLng) && (
-                    <span className="note-edit-loc-changed"> · 변경됨</span>
-                  )}
-                </span>
-              </div>
-              {destinationToggle}
+          <div className="note-edit-loc">
+            <div className="note-edit-loc-info">
+              <span className="note-edit-loc-icon">📍</span>
+              <span className="muted small">
+                {(() => {
+                  const la = Number(draft.lat), ln = Number(draft.lng);
+                  const hasLocation = draft.locManual || draft.base?.location || draft.base?.locations.length;
+                  return hasLocation && Number.isFinite(la) && Number.isFinite(ln)
+                    ? `${la.toFixed(5)}, ${ln.toFixed(5)}`
+                    : '위치 없음';
+                })()}
+                {draft.place.trim() && <span> · {draft.place.trim()}</span>}
+                {(draft.lat !== draft._initLat || draft.lng !== draft._initLng) && (
+                  <span className="note-edit-loc-changed"> · 변경됨</span>
+                )}
+              </span>
             </div>
             <div className="place-loc-btns">
-              <button className="loc-btn" disabled={companyBusy} onClick={openLocSheet}>위치 변경 · 검색</button>
+              <button className="loc-btn" disabled={saving} onClick={openLocSheet}>위치 변경 · 검색</button>
             </div>
           </div>
-          <button className="note-delete-link" disabled={companyBusy} onClick={deleteCurrentNote}>노트 삭제</button>
+          <button className="note-delete-link" disabled={saving} onClick={deleteCurrentNote}>노트 삭제</button>
         </div>
       )}
 
