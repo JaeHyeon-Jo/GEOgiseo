@@ -1738,6 +1738,11 @@ button.link.fse-copy:hover {
   color: var(--ink);
 }
 
+.memo-reader {
+  padding: 16px 20px 24px;
+  cursor: auto;
+}
+
 .note-read-text {
   white-space: pre-wrap;
   word-break: break-word;
@@ -1904,6 +1909,16 @@ button.swipe-action-btn {
   z-index: 1;
   background: var(--canvas);
   border-radius: var(--radius-card);
+}
+
+.recent-memo-list .swipe-row {
+  margin-bottom: 0;
+  border-radius: 0;
+}
+
+.recent-memo-list .swipe-fg {
+  background: var(--parchment);
+  border-radius: 0;
 }
 
 /* 삭제 직후 되돌릴 수 있는 하단 피드백. 내비게이션보다 위에 떠서 조작을 막지 않는다. */
