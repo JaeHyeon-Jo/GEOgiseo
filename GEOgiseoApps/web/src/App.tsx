@@ -23,6 +23,7 @@ import { loadPlaces, cachePlaces, restorePlaces, persistPlaces, type FavoritePla
 type Tab = 'new' | 'map' | 'notes' | 'settings';
 type DocumentView = 'memos' | 'reading' | 'company';
 type Source = { kind: 'none' } | { kind: 'sample' } | { kind: 'folder'; vault: Vault; name: string };
+type PendingDeletion = { note: LocationNote; source: Source };
 const companyExportSupported = Capacitor.getPlatform() === 'ios';
 
 interface Draft {
@@ -455,11 +456,24 @@ function SwipeToDelete({
           setDragX(Math.min(0, Math.max(base + dx, -REVEAL_W)));
         }}
         onTouchEnd={() => {
-          if (!isSwiping.current) return;
+          if (!isSwiping.current || isScrolling.current) return;
           setDragging(false);
           setRevealed(dragX < -REVEAL_W / 2);
         }}
-        onClick={() => { if (revealed) setRevealed(false); }}
+        onTouchCancel={() => {
+          isSwiping.current = false;
+          setDragging(false);
+        }}
+        onClickCapture={e => {
+          // 스와이프 뒤 합성된 클릭이 메모를 열거나 삭제 버튼을 다시 숨기지 않게 한다.
+          if (isSwiping.current && e.detail !== 0) {
+            isSwiping.current = false;
+            e.stopPropagation();
+          } else if (revealed) {
+            e.stopPropagation();
+            setRevealed(false);
+          }
+        }}
       >
         {children}
       </div>
@@ -633,14 +647,15 @@ export default function App() {
   const [copied, setCopied] = useState(false); // 편집 화면 '복사됨' 피드백
   const [pendingDeletion, setPendingDeletion] = useState<LocationNote | null>(null);
   // 기존 노트 상단(기존 내용) 표시 모드 — 미리보기 / 탭하면 크게 읽기 / '편집'으로 수정
-  const [existingMode, setExistingMode] = useState<'preview' | 'read' | 'edit'>('preview');
+  const [existingMode, setExistingMode] = useState<'preview' | 'expanded' | 'edit' | 'read'>('preview');
   // 키보드 위 '보이는 영역' 크기 — 작성 에디터를 여기에 딱 맞춰 하단바가 키보드에 붙게 한다.
   const [viewport, setViewport] = useState<{ h: number | null; top: number }>({ h: null, top: 0 });
   const [keyboardH, setKeyboardH] = useState(0); // iOS 앱 전용: 플러그인이 알려주는 키보드 높이
   const newNoteInputRef = useRef<HTMLTextAreaElement | null>(null);
   const appendInputRef = useRef<HTMLTextAreaElement | null>(null); // 기존 노트 '이어서 기록' 칸
   const savingRef = useRef(false); // saveDraft 재진입(중복 저장) 방지
-  const pendingDeletionRef = useRef<LocationNote | null>(null);
+  const activeSourceRef = useRef(source);
+  const pendingDeletionRef = useRef<PendingDeletion | null>(null);
   const deletionTimerRef = useRef<number | null>(null);
 
   const existingPaths = useMemo(
@@ -753,7 +768,7 @@ export default function App() {
     (async () => {
       try {
         const loaded = await vault.readAll();
-        setSource({ kind: 'folder', vault, name: vault.name });
+        setVaultSource(vault);
         setNotes(loaded);
         await loadFolderPlaces(vault);
       } catch (e) {
@@ -768,6 +783,13 @@ export default function App() {
   function setPlacesBusyState(busy: boolean) {
     placesBusyRef.current = busy;
     setPlacesBusy(busy);
+  }
+
+  function setVaultSource(vault: Vault) {
+    const next: Source = { kind: 'folder', vault, name: vault.name };
+    activeSourceRef.current = next;
+    setSource(next);
+    setNotesLoading(false);
   }
 
   async function loadFolderPlaces(vault: Vault) {
@@ -790,7 +812,7 @@ export default function App() {
     try {
       const vault = await pickVault();
       const loaded = await vault.readAll();
-      setSource({ kind: 'folder', vault, name: vault.name });
+      setVaultSource(vault);
       setNotes(loaded);
       setSelectedPath(null);
       await loadFolderPlaces(vault);
@@ -803,13 +825,15 @@ export default function App() {
   }
 
   async function refresh(includePlaces = false) {
-    if (source.kind !== 'folder') return;
+    if (source.kind !== 'folder' || activeSourceRef.current !== source) return;
     if (includePlaces && placesBusyRef.current) return;
     if (includePlaces) { setPlacesBusyState(true); setError(null); }
     setNotesLoading(true);
     try {
       const loaded = await source.vault.readAll();
-      const pendingPath = pendingDeletionRef.current?.path;
+      if (activeSourceRef.current !== source) return;
+      const pending = pendingDeletionRef.current;
+      const pendingPath = pending?.source === source ? pending.note.path : undefined;
       setNotes(pendingPath ? loaded.filter((n) => n.path !== pendingPath) : loaded);
       if (includePlaces) await loadFolderPlaces(source.vault);
     }
@@ -818,15 +842,15 @@ export default function App() {
       setError(`보관함을 새로고침하지 못했습니다: ${(e as Error).message}`);
     }
     finally {
-      setNotesLoading(false);
+      if (activeSourceRef.current === source) setNotesLoading(false);
       if (includePlaces) setPlacesBusyState(false);
     }
   }
 
-  function selectNote(path: string) {
+  function selectNote(path: string, mode: 'preview' | 'read' = 'preview') {
     setSelectedPath(path);
     const n = notes.find((x) => x.path === path);
-    if (n) { setDraft(draftFromNote(n)); setExistingMode('preview'); }
+    if (n) { setDraft(draftFromNote(n)); setExistingMode(mode); }
   }
 
   function newNote() {
@@ -892,15 +916,17 @@ export default function App() {
   }, [myLocation?.lat, myLocation?.lng, locFresh]);
 
   // path로 노트 파일을 실제 삭제 — 편집 화면의 확인 삭제와 지연 삭제 확정에서 공용.
-  async function deleteNoteByPath(path: string): Promise<boolean> {
+  async function deleteNoteByPath(path: string, targetSource = source): Promise<boolean> {
     try {
-      if (source.kind === 'folder') {
-        await source.vault.delete(path);
-        await refresh();
-      } else {
-        setNotes((prev) => prev.filter((n) => n.path !== path));
+      if (targetSource.kind === 'folder') await targetSource.vault.delete(path);
+      if (activeSourceRef.current !== targetSource) return true;
+      try { await refresh(); } catch (e) {
+        setError(`삭제했지만 보관함 새로고침에 실패했어요. ${(e as Error).message}`);
       }
-      if (selectedPath === path) setSelectedPath(null);
+      if (activeSourceRef.current === targetSource) {
+        setNotes((prev) => prev.filter((n) => n.path !== path));
+        setSelectedPath(current => current === path ? null : current);
+      }
       return true;
     } catch (e) {
       setError(`삭제 실패: ${(e as Error).message}`);
@@ -912,16 +938,16 @@ export default function App() {
     setNotes((prev) => prev.some((n) => n.path === note.path) ? prev : [...prev, note]);
   }
 
-  async function commitPendingDeletion(note: LocationNote) {
+  async function commitPendingDeletion(pending: PendingDeletion) {
+    if (pendingDeletionRef.current !== pending) return;
     if (deletionTimerRef.current !== null) {
       window.clearTimeout(deletionTimerRef.current);
       deletionTimerRef.current = null;
     }
-    if (pendingDeletionRef.current?.path === note.path) {
-      pendingDeletionRef.current = null;
-      setPendingDeletion(null);
-    }
-    if (!(await deleteNoteByPath(note.path as string))) restoreDeletedNote(note);
+    pendingDeletionRef.current = null;
+    setPendingDeletion(null);
+    const deleted = await deleteNoteByPath(pending.note.path as string, pending.source);
+    if (!deleted && activeSourceRef.current === pending.source) restoreDeletedNote(pending.note);
   }
 
   // 리스트에서는 즉시 사라지게 하고 잠시 실행 취소 기회를 준 뒤 파일을 실제 삭제한다.
@@ -933,21 +959,22 @@ export default function App() {
     if (selectedPath === note.path) setSelectedPath(null);
     if (draft?.base?.path === note.path) setDraft(null);
 
-    pendingDeletionRef.current = note;
+    const pending = { note, source };
+    pendingDeletionRef.current = pending;
     setPendingDeletion(note);
     deletionTimerRef.current = window.setTimeout(() => {
-      void commitPendingDeletion(note);
+      void commitPendingDeletion(pending);
     }, 5_000);
   }
 
   function undoNoteDeletion() {
-    const note = pendingDeletionRef.current;
-    if (!note) return;
+    const pending = pendingDeletionRef.current;
+    if (!pending) return;
     if (deletionTimerRef.current !== null) window.clearTimeout(deletionTimerRef.current);
     deletionTimerRef.current = null;
     pendingDeletionRef.current = null;
     setPendingDeletion(null);
-    restoreDeletedNote(note);
+    if (pending.source === activeSourceRef.current) restoreDeletedNote(pending.note);
   }
 
   async function deleteCurrentNote() {
@@ -999,7 +1026,7 @@ export default function App() {
     // 기존 노트: 변경 없으면 저장 없이 닫기 (불필요한 refresh 방지)
     const locChanged = draft.lat !== draft._initLat || draft.lng !== draft._initLng;
     if (!isNew && !draft.appendBody.trim() && draft.body === draft._initBody && !locChanged) {
-      setExistingMode('preview');
+      setExistingMode(tab === 'notes' ? 'read' : 'preview');
       return;
     }
 
@@ -1059,10 +1086,9 @@ export default function App() {
         setDocumentView('memos');
         setTab('notes');
       } else {
-        // 기존 노트는 목록으로 나가지 않고 저장된 내용을 그 자리에서 다시 보여준다
-        // (이어서 기록 칸은 비우고, 포커스는 유지돼 바로 다음 내용을 이어 쓸 수 있다)
+        // 기존 노트는 목록으로 나가지 않고 저장된 내용을 그 자리에서 다시 보여준다.
         setDraft(draftFromNote(note));
-        setExistingMode('preview');
+        setExistingMode(tab === 'notes' ? 'read' : 'preview');
         setSelectedPath(path);
       }
     } catch (e) {
@@ -1521,6 +1547,7 @@ export default function App() {
   // ── Render ────────────────────────────────────────────
   const indicatorIndex = tab === 'new' ? 0 : tab === 'notes' ? 1 : tab === 'map' ? 2 : 3;
   const isEditingExistingPlace = placeForm ? favoritePlaces.some((p) => p.id === placeForm.id) : false;
+  const readingMemo = existingMode === 'read';
   const companySaveButton = companyExportSupported && (
     <EditorActionButton
       className="fse-save fse-company-save"
@@ -1533,13 +1560,16 @@ export default function App() {
     <div className="company-save-status muted small" role="status">{companySaved} 저장됨</div>
   );
   const renderSelectableMemo = (note: LocationNote) => {
-    if (!note.path) return null;
     const path = note.path;
+    if (!path) return null;
+    const title = note.title?.trim() || notePreview(note.body).first;
     return (
-      <button key={path} type="button" className="reader-item" onClick={() => selectNote(path)}>
-        <strong>{note.title?.trim() || notePreview(note.body).first}</strong>
-        <span>{fmtWhen(note.capturedAt)}{note.place && ` · ${note.place}`}</span>
-      </button>
+      <SwipeToDelete key={path} onDelete={() => scheduleNoteDeletion(note)} deleteLabel={`${title} 메모 삭제`}>
+        <button type="button" className="reader-item" onClick={() => selectNote(path, 'read')}>
+          <strong>{title}</strong>
+          <span>{fmtWhen(note.capturedAt)}{note.place && ` · ${note.place}`}</span>
+        </button>
+      </SwipeToDelete>
     );
   };
   const documentViews: [DocumentView, string][] = [['memos', '최근 메모'], ['reading', '위클리·문서']];
@@ -1759,7 +1789,7 @@ export default function App() {
                 <div className="note-search">
                   <input type="search" placeholder="메모 검색" aria-label="메모 검색" value={noteQuery} onChange={e => setNoteQuery(e.target.value)} />
                 </div>
-                <div className="reader-scroll">
+                <div className="reader-scroll recent-memo-list">
                   {notesLoading && <p className="muted" role="status">메모를 불러오는 중…</p>}
                   {!notesLoading && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
                   {searchResults
@@ -1899,89 +1929,96 @@ export default function App() {
                 className="fse-save"
                 keyboardOpen={keyboardH > 0}
                 disabled={saving}
-                onAction={() => void saveDraft()}
-              >저장</EditorActionButton>
+                onAction={readingMemo ? () => setExistingMode('edit') : () => void saveDraft()}
+              >{readingMemo ? '편집' : '저장'}</EditorActionButton>
               {companySaveButton}
             </div>
           </div>
-          {/* 기존 본문 — 기본은 읽기 전용 미리보기. 탭하면 크게 펼쳐 읽기, '편집'을 눌러야 수정. */}
-          <div className="note-existing-wrap">
-            {existingMode === 'edit' ? (
-              <textarea
-                className="note-edit-existing"
-                value={draft.body}
-                readOnly={saving}
-                onChange={(e) => setDraft({ ...draft, body: e.target.value })}
-                onKeyDown={(e) => handleListEnter(e, draft.body, (next) => setDraft({ ...draft, body: next }))}
-                placeholder="내용을 입력하세요"
-                autoFocus
-              />
-            ) : (
-              <div
-                className="note-read"
-                onClick={() => {
-                  if (existingMode === 'read') {
-                    collapseToAppend();
-                  } else {
-                    // 크게 읽을 땐 키보드를 내려 펼친 영역이 보이게 한다
-                    (document.activeElement as HTMLElement | null)?.blur();
-                    setExistingMode('read');
-                  }
-                }}
-              >
-                <NoteReadView body={draft.body} />
-              </div>
-            )}
-            <div className="note-existing-actions">
-              {existingMode === 'read' && (
-                <button className="link small" disabled={saving} onClick={collapseToAppend}>접기</button>
-              )}
-              <button
-                className="link small"
-                disabled={saving}
-                onClick={() => (existingMode === 'edit' ? collapseToAppend() : setExistingMode('edit'))}
-              >{existingMode === 'edit' ? '완료' : '편집'}</button>
+          {readingMemo ? (
+            <div className="note-read memo-reader" role="region" aria-label="메모 본문">
+              <NoteReadView body={draft.body} />
             </div>
-          </div>
-          {/* 이어서 기록 구분선 */}
-          <div className="note-edit-divider">
-            <span className="note-edit-time">{fmtAppendStamp(new Date())}</span>
-          </div>
-          {/* 추가 기록 */}
-          <textarea
-            ref={appendInputRef}
-            className="note-edit-append"
-            value={draft.appendBody}
-            readOnly={saving}
-            onChange={(e) => setDraft({ ...draft, appendBody: e.target.value })}
-            onKeyDown={(e) => handleListEnter(e, draft.appendBody, (next) => setDraft({ ...draft, appendBody: next }))}
-            placeholder="이어서 기록…"
-            autoFocus
-          />
-          {/* 위치 변경 */}
-          {companySaveFeedback}
-          <div className="note-edit-loc">
-            <div className="note-edit-loc-info">
-              <span className="note-edit-loc-icon">📍</span>
-              <span className="muted small">
-                {(() => {
-                  const la = Number(draft.lat), ln = Number(draft.lng);
-                  const hasLocation = draft.locManual || draft.base?.location || draft.base?.locations.length;
-                  return hasLocation && Number.isFinite(la) && Number.isFinite(ln)
-                    ? `${la.toFixed(5)}, ${ln.toFixed(5)}`
-                    : '위치 없음';
-                })()}
-                {draft.place.trim() && <span> · {draft.place.trim()}</span>}
-                {(draft.lat !== draft._initLat || draft.lng !== draft._initLng) && (
-                  <span className="note-edit-loc-changed"> · 변경됨</span>
+          ) : (
+            <>
+              <div className="note-existing-wrap">
+                {existingMode === 'edit' ? (
+                  <textarea
+                    className="note-edit-existing"
+                    value={draft.body}
+                    readOnly={saving}
+                    onChange={(e) => setDraft({ ...draft, body: e.target.value })}
+                    onKeyDown={(e) => handleListEnter(e, draft.body, (next) => setDraft({ ...draft, body: next }))}
+                    placeholder="내용을 입력하세요"
+                    autoFocus
+                  />
+                ) : (
+                  <div
+                    className="note-read"
+                    onClick={() => {
+                      if (existingMode === 'expanded') {
+                        collapseToAppend();
+                      } else {
+                        // 크게 읽을 땐 키보드를 내려 펼친 영역이 보이게 한다
+                        (document.activeElement as HTMLElement | null)?.blur();
+                        setExistingMode('expanded');
+                      }
+                    }}
+                  >
+                    <NoteReadView body={draft.body} />
+                  </div>
                 )}
-              </span>
-            </div>
-            <div className="place-loc-btns">
-              <button className="loc-btn" disabled={saving} onClick={openLocSheet}>위치 변경 · 검색</button>
-            </div>
-          </div>
-          <button className="note-delete-link" disabled={saving} onClick={deleteCurrentNote}>노트 삭제</button>
+                <div className="note-existing-actions">
+                  {existingMode === 'expanded' && (
+                    <button className="link small" disabled={saving} onClick={collapseToAppend}>접기</button>
+                  )}
+                  <button
+                    className="link small"
+                    disabled={saving}
+                    onClick={() => (existingMode === 'edit' ? collapseToAppend() : setExistingMode('edit'))}
+                  >{existingMode === 'edit' ? '완료' : '편집'}</button>
+                </div>
+              </div>
+              {/* 이어서 기록 구분선 */}
+              <div className="note-edit-divider">
+                <span className="note-edit-time">{fmtAppendStamp(new Date())}</span>
+              </div>
+              {/* 추가 기록 */}
+              <textarea
+                ref={appendInputRef}
+                className="note-edit-append"
+                value={draft.appendBody}
+                readOnly={saving}
+                onChange={(e) => setDraft({ ...draft, appendBody: e.target.value })}
+                onKeyDown={(e) => handleListEnter(e, draft.appendBody, (next) => setDraft({ ...draft, appendBody: next }))}
+                placeholder="이어서 기록…"
+                autoFocus={existingMode === 'preview'}
+              />
+              {/* 위치 변경 */}
+              <div className="note-edit-loc">
+                <div className="note-edit-loc-info">
+                  <span className="note-edit-loc-icon">📍</span>
+                  <span className="muted small">
+                    {(() => {
+                      const la = Number(draft.lat), ln = Number(draft.lng);
+                      const hasLocation = draft.locManual || draft.base?.location || draft.base?.locations.length;
+                      return hasLocation && Number.isFinite(la) && Number.isFinite(ln)
+                        ? `${la.toFixed(5)}, ${ln.toFixed(5)}`
+                        : '위치 없음';
+                    })()}
+                    {draft.place.trim() && <span> · {draft.place.trim()}</span>}
+                    {(draft.lat !== draft._initLat || draft.lng !== draft._initLng) && (
+                      <span className="note-edit-loc-changed"> · 변경됨</span>
+                    )}
+                  </span>
+                </div>
+                <div className="place-loc-btns">
+                  <button className="loc-btn" disabled={saving} onClick={openLocSheet}>위치 변경 · 검색</button>
+                </div>
+              </div>
+              <button className="note-delete-link" disabled={saving} onClick={deleteCurrentNote}>노트 삭제</button>
+            </>
+          )}
+          {companySaveFeedback}
         </div>
       )}
 

@@ -54,8 +54,8 @@ function nativeVault(initialBookmark: string, name: string): Vault {
   let bookmark = initialBookmark;
   const remember = (refreshed?: string) => {
     if (refreshed) {
+      if (localStorage.getItem(BOOKMARK_KEY) === bookmark) localStorage.setItem(BOOKMARK_KEY, refreshed);
       bookmark = refreshed;
-      localStorage.setItem(BOOKMARK_KEY, bookmark);
     }
   };
   return {
