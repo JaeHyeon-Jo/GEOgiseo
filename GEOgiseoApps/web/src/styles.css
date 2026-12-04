@@ -1312,6 +1312,8 @@ button.link:hover {
 
 .note-view-controls .view-seg-btn {
   flex: 1;
+  padding-inline: 8px;
+  white-space: nowrap;
 }
 
 .timeline {
