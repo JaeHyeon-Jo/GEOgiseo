@@ -395,83 +395,120 @@ function IconLocate() {
   );
 }
 
-// ── SwipeToDelete ─────────────────────────────────────────
+// ── 스와이프 삭제 ─────────────────────────────────────────
+const SWIPE_ACTION_WIDTH = 84;
+
 function SwipeToDelete({
   onDelete,
   deleteLabel,
+  reveal,
   children,
 }: {
   onDelete: () => void;
   deleteLabel: string;
+  reveal?: { open: boolean; onChange: (open: boolean) => void; onStart: () => void };
   children: React.ReactNode;
 }) {
-  const [revealed, setRevealed] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const [dragX, setDragX] = useState(0);
-  const startX = useRef(0);
-  const startY = useRef(0);
-  const startRevealed = useRef(false);
-  const isSwiping = useRef(false);
-  // 세로 스크롤로 판정된 제스처는 끝날 때까지 스와이프 무시
-  const isScrolling = useRef(false);
-  const REVEAL_W = 76;
+  const [localOpen, setLocalOpen] = useState(false);
+  const [dragX, setDragX] = useState<number | null>(null);
+  const start = useRef<{ id: number; x: number; y: number; time: number; open: boolean } | null>(null);
+  const suppressClick = useRef(false);
+  const actionRef = useRef<HTMLButtonElement>(null);
+  const foregroundRef = useRef<HTMLDivElement>(null);
+  const open = reveal?.open ?? localOpen;
+  const setOpen = reveal?.onChange ?? setLocalOpen;
+  const offset = dragX ?? (open ? -SWIPE_ACTION_WIDTH : 0);
 
-  const currentX = dragging ? dragX : (revealed ? -REVEAL_W : 0);
+  function cancelDrag() {
+    start.current = null;
+    setDragX(null);
+  }
 
   return (
     <div className="swipe-row">
-      <div
-        className="swipe-action"
-        // 닫힌 상태에선 숨김 — iOS 스크롤 중 둥근 모서리 틈으로 빨간 배경이 비치는 현상 방지
-        style={{ width: REVEAL_W, visibility: currentX < 0 ? 'visible' : 'hidden' }}
-      >
-        <button className="swipe-action-btn" onClick={onDelete} aria-label={deleteLabel}>삭제</button>
+      <div className={`swipe-action${offset < 0 ? ' is-visible' : ''}`} style={{ width: SWIPE_ACTION_WIDTH }}>
+        <button
+          ref={actionRef}
+          type="button"
+          className="swipe-action-btn"
+          disabled={!open || dragX !== null}
+          tabIndex={open && dragX === null ? 0 : -1}
+          aria-label={deleteLabel}
+          aria-hidden={!open || dragX !== null}
+          onClick={onDelete}
+          onKeyDown={event => {
+            if (event.key !== 'Escape') return;
+            setOpen(false);
+            foregroundRef.current?.querySelector('button')?.focus();
+          }}
+        >
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M4 7h16m-10-3h4l1 3m3 0-1 13H7L6 7m4 4v5m4-5v5" />
+          </svg>
+          삭제
+        </button>
       </div>
       <div
+        ref={foregroundRef}
         className="swipe-fg"
         style={{
-          transform: `translateX(${currentX}px)`,
-          transition: dragging ? 'none' : 'transform 0.32s cubic-bezier(0.22, 1, 0.36, 1)',
+          '--swipe-offset': `${offset}px`,
+          transition: dragX === null ? undefined : 'none',
+        } as React.CSSProperties}
+        onPointerDown={event => {
+          if (!event.isPrimary || event.button !== 0) return;
+          suppressClick.current = false;
+          start.current = { id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp, open };
         }}
-        onTouchStart={(e) => {
-          startX.current = e.touches[0]?.clientX ?? 0;
-          startY.current = e.touches[0]?.clientY ?? 0;
-          startRevealed.current = revealed;
-          isSwiping.current = false;
-          isScrolling.current = false;
-          setDragging(false);
-        }}
-        onTouchMove={(e) => {
-          if (isScrolling.current) return;
-          const dx = (e.touches[0]?.clientX ?? 0) - startX.current;
-          const dy = (e.touches[0]?.clientY ?? 0) - startY.current;
-          if (!isSwiping.current) {
-            if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-            // 세로 이동이 더 크면 스크롤로 확정 → 카드 이동 안 함
-            if (Math.abs(dy) >= Math.abs(dx)) { isScrolling.current = true; return; }
-            isSwiping.current = true;
-            setDragging(true);
+        onPointerMove={event => {
+          const point = start.current;
+          if (!point || event.pointerId !== point.id) return;
+          const dx = event.clientX - point.x;
+          if (!suppressClick.current) {
+            const dy = event.clientY - point.y;
+            if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+            if (Math.abs(dx) <= Math.abs(dy)) {
+              cancelDrag();
+              return;
+            }
+            suppressClick.current = true;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            if (!point.open && dx < 0) reveal?.onStart();
           }
-          const base = startRevealed.current ? -REVEAL_W : 0;
-          setDragX(Math.min(0, Math.max(base + dx, -REVEAL_W)));
+          const origin = point.open ? -SWIPE_ACTION_WIDTH : 0;
+          setDragX(Math.min(0, Math.max(origin + dx, -SWIPE_ACTION_WIDTH)));
         }}
-        onTouchEnd={() => {
-          if (!isSwiping.current || isScrolling.current) return;
-          setDragging(false);
-          setRevealed(dragX < -REVEAL_W / 2);
+        onPointerUp={event => {
+          const point = start.current;
+          if (!point || event.pointerId !== point.id) return;
+          if (suppressClick.current) {
+            const distance = (event.clientX - point.x) * (point.open ? 1 : -1);
+            const fast = distance >= 22 && distance / Math.max(1, event.timeStamp - point.time) > 0.35;
+            const crossed = distance >= SWIPE_ACTION_WIDTH / 2 || fast;
+            setOpen(crossed ? !point.open : point.open);
+          }
+          cancelDrag();
         }}
-        onTouchCancel={() => {
-          isSwiping.current = false;
-          setDragging(false);
+        onPointerCancel={cancelDrag}
+        onLostPointerCapture={event => {
+          if (event.target === event.currentTarget) cancelDrag();
         }}
-        onClickCapture={e => {
-          // 스와이프 뒤 합성된 클릭이 메모를 열거나 삭제 버튼을 다시 숨기지 않게 한다.
-          if (isSwiping.current && e.detail !== 0) {
-            isSwiping.current = false;
-            e.stopPropagation();
-          } else if (revealed) {
-            e.stopPropagation();
-            setRevealed(false);
+        onKeyDown={event => {
+          if (event.key === 'Escape' && open) setOpen(false);
+          if (event.key === 'Delete' && !open) {
+            event.preventDefault();
+            setOpen(true);
+            requestAnimationFrame(() => actionRef.current?.focus());
+          }
+        }}
+        onClickCapture={event => {
+          if (suppressClick.current && event.detail !== 0) {
+            suppressClick.current = false;
+            event.stopPropagation();
+          } else if (open) {
+            event.stopPropagation();
+            setOpen(false);
           }
         }}
       >
@@ -630,6 +667,7 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [companySaved, setCompanySaved] = useState('');
   const [documentView, setDocumentView] = useState<DocumentView>('memos');
+  const [openMemoActions, setOpenMemoActions] = useState<string | null>(null);
   const [locating, setLocating] = useState(false);
   const [favoritePlaces, setFavoritePlaces] = useState<FavoritePlace[]>(loadPlaces);
   const [placesBusy, setPlacesBusy] = useState(false);
@@ -662,6 +700,8 @@ export default function App() {
     () => new Set(notes.map((n) => n.path).filter((p): p is string => !!p)),
     [notes],
   );
+
+  useEffect(() => setOpenMemoActions(null), [tab, documentView, noteQuery]);
 
   useEffect(() => {
     if (!companySaved) return;
@@ -1563,11 +1603,31 @@ export default function App() {
     const path = note.path;
     if (!path) return null;
     const title = note.title?.trim() || notePreview(note.body).first;
+    const time = note.capturedAt ? (searchResults ? fmtWhen(note.capturedAt) : fmtTime(note.capturedAt)) : '';
+    const details = [time, note.place].filter(Boolean).join(' · ');
     return (
-      <SwipeToDelete key={path} onDelete={() => scheduleNoteDeletion(note)} deleteLabel={`${title} 메모 삭제`}>
-        <button type="button" className="reader-item" onClick={() => selectNote(path, 'read')}>
-          <strong>{title}</strong>
-          <span>{fmtWhen(note.capturedAt)}{note.place && ` · ${note.place}`}</span>
+      <SwipeToDelete
+        key={path}
+        deleteLabel={`${title} 메모 삭제`}
+        reveal={{
+          open: openMemoActions === path,
+          onChange: open => setOpenMemoActions(current => open ? path : current === path ? null : current),
+          onStart: () => setOpenMemoActions(null),
+        }}
+        onDelete={() => { setOpenMemoActions(null); scheduleNoteDeletion(note); }}
+      >
+        <button type="button" className="recent-memo-item" onClick={() => {
+          setOpenMemoActions(null);
+          selectNote(path, 'read');
+        }}>
+          <span className="recent-memo-text">
+            <strong>{title}</strong>
+            {details && <small>{details}</small>}
+          </span>
+          <svg className="recent-memo-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m9 6 6 6-6 6" />
+          </svg>
         </button>
       </SwipeToDelete>
     );
@@ -1661,8 +1721,11 @@ export default function App() {
       {error && <div className="error" onClick={() => setError(null)}>⚠ {error}</div>}
       {companySaved && !draft && <div className="undo-toast" role="status"><span>{companySaved} 저장됨</span></div>}
       {pendingDeletion && (
-        <div className="undo-toast" role="status" aria-live="polite">
-          <span>“{notePreview(pendingDeletion.body).first}” 삭제됨</span>
+        <div className="undo-toast memo-undo-toast">
+          <div className="memo-undo-copy" role="status">
+            <strong>메모 삭제됨</strong>
+            <span>{pendingDeletion.title?.trim() || notePreview(pendingDeletion.body).first}</span>
+          </div>
           <button type="button" onClick={undoNoteDeletion}>실행 취소</button>
         </div>
       )}
@@ -1787,9 +1850,12 @@ export default function App() {
             ) : (
               <>
                 <div className="note-search">
-                  <input type="search" placeholder="메모 검색" aria-label="메모 검색" value={noteQuery} onChange={e => setNoteQuery(e.target.value)} />
+                  <input type="search" placeholder="메모 검색" aria-label="메모 검색" value={noteQuery}
+                    onFocus={() => setOpenMemoActions(null)} onChange={e => setNoteQuery(e.target.value)} />
                 </div>
-                <div className="reader-scroll recent-memo-list">
+                <div className="reader-scroll recent-memo-list" onScroll={() => setOpenMemoActions(null)} onClick={event => {
+                  if (event.target === event.currentTarget) setOpenMemoActions(null);
+                }}>
                   {notesLoading && <p className="muted" role="status">메모를 불러오는 중…</p>}
                   {!notesLoading && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
                   {searchResults

@@ -1894,9 +1894,22 @@ button.link.fse-copy:hover {
   align-items: center;
   justify-content: center;
   background: var(--danger);
+  visibility: hidden;
+  transition: visibility 0s linear 240ms;
+}
+
+.swipe-action.is-visible {
+  visibility: visible;
+  transition-delay: 0s;
 }
 
 button.swipe-action-btn {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   color: #fff;
   background: none;
   font-weight: 600;
@@ -1909,16 +1922,89 @@ button.swipe-action-btn {
   z-index: 1;
   background: var(--canvas);
   border-radius: var(--radius-card);
+  touch-action: pan-y;
+  transform: translateX(var(--swipe-offset, 0px));
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.recent-memo-list .swipe-row {
-  margin-bottom: 0;
-  border-radius: 0;
+.recent-memo-list .timeline-date-header {
+  margin-inline: 0;
+  padding: 10px 2px 8px;
+  background: var(--parchment);
+}
+
+.recent-memo-list .swipe-row,
+.recent-memo-list .swipe-fg {
+  border-radius: 16px;
 }
 
 .recent-memo-list .swipe-fg {
-  background: var(--parchment);
-  border-radius: 0;
+  margin-right: calc(0px - var(--swipe-offset, 0px));
+  transform: none;
+  transition-property: margin-right;
+}
+
+.recent-memo-list .swipe-action {
+  padding: 3px 0 3px 8px;
+  background: transparent;
+}
+
+.recent-memo-list .swipe-action-btn {
+  flex-direction: column;
+  border-radius: 14px;
+  background: #c62b27;
+  font-size: 13px;
+}
+
+.recent-memo-item {
+  display: flex;
+  width: 100%;
+  min-height: 68px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: none;
+  border-radius: 16px;
+  background: var(--canvas);
+  padding: 11px 14px 11px 16px;
+  text-align: left;
+  color: var(--ink);
+}
+
+.recent-memo-item:active {
+  background: var(--fill);
+}
+
+.recent-memo-text {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.recent-memo-text strong,
+.recent-memo-text small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.recent-memo-text strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.recent-memo-text small {
+  color: var(--muted-strong);
+  font-size: 12px;
+}
+
+.recent-memo-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.recent-memo-list .swipe-action.is-visible + .swipe-fg .recent-memo-chevron {
+  visibility: hidden;
 }
 
 /* 삭제 직후 되돌릴 수 있는 하단 피드백. 내비게이션보다 위에 떠서 조작을 막지 않는다. */
@@ -1959,6 +2045,28 @@ button.swipe-action-btn {
   padding: 7px 10px;
 }
 
+.memo-undo-toast {
+  padding: 8px 8px 8px 14px;
+}
+
+.memo-undo-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.memo-undo-copy span {
+  color: rgba(255, 255, 255, 0.76);
+  font-size: 12px;
+}
+
+.memo-undo-toast button {
+  min-height: 44px;
+  border-radius: 10px;
+  background: #fff;
+  color: #252527;
+}
+
 @keyframes undo-toast-in {
   from { opacity: 0; transform: translate(-50%, 10px) scale(0.98); }
   to { opacity: 1; transform: translate(-50%, 0) scale(1); }
@@ -1968,7 +2076,8 @@ button.swipe-action-btn {
   .undo-toast,
   .tab-pane,
   .nav-indicator,
-  .swipe-fg {
+  .swipe-fg,
+  .swipe-action {
     animation: none;
     transition: none !important;
   }
