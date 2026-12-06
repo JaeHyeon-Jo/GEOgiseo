@@ -26,6 +26,11 @@ type Source = { kind: 'none' } | { kind: 'sample' } | { kind: 'folder'; vault: V
 type PendingDeletion = { note: LocationNote; source: Source };
 const companyExportSupported = Capacitor.getPlatform() === 'ios';
 
+// iCloud can return the same filename in a different Unicode form.
+function notePathKey(path: string): string {
+  return Capacitor.isNativePlatform() ? path.normalize('NFC') : path;
+}
+
 interface Draft {
   base: LocationNote | null;
   title: string;
@@ -697,7 +702,7 @@ export default function App() {
   const deletionTimerRef = useRef<number | null>(null);
 
   const existingPaths = useMemo(
-    () => new Set(notes.map((n) => n.path).filter((p): p is string => !!p)),
+    () => new Set(notes.flatMap((note) => note.path ? [notePathKey(note.path)] : [])),
     [notes],
   );
 
@@ -876,6 +881,7 @@ export default function App() {
       const pendingPath = pending?.source === source ? pending.note.path : undefined;
       setNotes(pendingPath ? loaded.filter((n) => n.path !== pendingPath) : loaded);
       if (includePlaces) await loadFolderPlaces(source.vault);
+      return loaded;
     }
     catch (e) {
       if (!includePlaces) throw e;
@@ -1092,7 +1098,7 @@ export default function App() {
     const mergedTagsStr = [...new Set([...manualTags, ...autoTags])].join(', ');
 
     // 파일명: 기존 노트는 그대로, 신규는 시간+장소 기반 (제목 불필요)
-    const path = base?.path ?? uniquePath(noteFilenameByTimePlace(capturedAt, placeName), existingPaths);
+    const path = base?.path ?? uniquePath(notePathKey(noteFilenameByTimePlace(capturedAt, placeName)), existingPaths);
 
     // 제목: 파일에 원래 있던 title만 그대로 보존. 본문에서 새로 유도하지 않는다.
     const title = !isNew ? (base?.title || undefined) : undefined;
@@ -1113,13 +1119,21 @@ export default function App() {
     savingRef.current = true;
     setSaving(true);
     try {
+      let savedPath = path;
       if (source.kind === 'folder') {
         await source.vault.write(note);
-        try { await refresh(); } catch (e) {
+        try {
+          const loaded = await refresh();
+          const key = notePathKey(path);
+          const saved = loaded?.find((item) => item.path === path)
+            ?? loaded?.find((item) => item.path && notePathKey(item.path) === key);
+          savedPath = saved?.path ?? path;
+        } catch (e) {
           setError(`저장했지만 보관함 새로고침에 실패했어요. ${(e as Error).message}`);
         }
       }
-      setNotes(prev => [...prev.filter(item => item.path !== path), note]);
+      const savedNote = { ...note, path: savedPath };
+      setNotes(prev => [...prev.filter(item => item.path !== savedPath), savedNote]);
       if (tab === 'new') {
         setDraft(null);
         setNoteQuery('');
@@ -1127,9 +1141,9 @@ export default function App() {
         setTab('notes');
       } else {
         // 기존 노트는 목록으로 나가지 않고 저장된 내용을 그 자리에서 다시 보여준다.
-        setDraft(draftFromNote(note));
+        setDraft(draftFromNote(savedNote));
         setExistingMode(tab === 'notes' ? 'read' : 'preview');
-        setSelectedPath(path);
+        setSelectedPath(savedPath);
       }
     } catch (e) {
       setError((e as Error).message);
@@ -1167,7 +1181,7 @@ export default function App() {
           ? favoritePlaces.filter((p) => distanceM(loc, { lat: p.lat, lng: p.lng }) <= p.radiusM)
           : [];
         const placeName = loc ? (inRadius[0]?.name ?? it.place?.trim() ?? '') : '';
-        const path = uniquePath(noteFilenameByTimePlace(capturedAt, placeName), paths);
+        const path = uniquePath(notePathKey(noteFilenameByTimePlace(capturedAt, placeName)), paths);
         paths.add(path);
         const note: LocationNote = {
           path,
