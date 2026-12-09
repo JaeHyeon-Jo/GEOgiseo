@@ -1,30 +1,13 @@
 import { parseNote, serializeNote } from '@geogiseo/core';
 import { VaultAccess } from './vault.js';
 
-type MarkdownFile = { filename: string; content: string };
-type SavedCompanyFile = { filename: string; savedAt: number };
+export type CompanyMarkdownFile = { filename: string; content: string; title: string };
 
-const historyKey = 'geogiseo.company.files';
-
-export function loadCompanyFileHistory(): SavedCompanyFile[] {
-  try {
-    const entries = JSON.parse(localStorage.getItem(historyKey) ?? '[]');
-    return Array.isArray(entries) ? entries.filter(entry =>
-      typeof entry?.filename === 'string' && Number.isFinite(entry.savedAt),
-    ) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function recordCompanyFile(filename: string): SavedCompanyFile[] {
-  const entries = [{ filename, savedAt: Date.now() }, ...loadCompanyFileHistory()];
-  localStorage.setItem(historyKey, JSON.stringify(entries));
-  return entries;
-}
-
-export async function exportMemoToFiles(file: MarkdownFile): Promise<string> {
-  return (await VaultAccess.exportNote(file)).filename;
+export async function exportMemoToFiles({ filename, content }: CompanyMarkdownFile): Promise<string> {
+  const result = await VaultAccess.exportNote({ filename, content });
+  // 일부 iOS 파일 제공자는 저장한 이름 대신 "file" 같은 경로 끝 부분을 돌려준다.
+  const savedName = result.filename?.trim() ?? '';
+  return /\.md$/i.test(savedName) ? savedName : filename;
 }
 
 function cardFilename(title: string, savedAt: Date): string {
@@ -53,7 +36,7 @@ function cardFilename(title: string, savedAt: Date): string {
   return name.replace(/[. ]+$/, '') + suffix;
 }
 
-export function companyFileMarkdown(title: string, body: string, savedAt = new Date()): MarkdownFile {
+export function companyFileMarkdown(title: string, body: string, savedAt = new Date()): CompanyMarkdownFile {
   const extraFrontmatter: Record<string, unknown> = { 상태: '새로 들어옴' };
   const input = body.trimStart();
   if (/^---\r?\n상태[ \t]*:/.test(input)) {
@@ -75,9 +58,9 @@ export function companyFileMarkdown(title: string, body: string, savedAt = new D
   const firstLine = body.split(/\r?\n/).find(line => line.trim())?.trim()
     .replace(/^(?:#{1,6}|[-+*]|\d+[.)])\s+/, '').replace(/^\[[ xX]\]\s+/, '')
     .replace(/\s+#+$/, '').trim();
-  const stem = title.trim() || firstLine || '메모';
+  const cardTitle = (title.trim() || firstLine || '메모').normalize('NFC');
   const header = serializeNote({ body: '', locations: [], tags: [], extraFrontmatter }).trimEnd();
   const content = `${header}\n${body}`;
-  const filename = cardFilename(stem, savedAt);
-  return { filename, content: content.endsWith('\n') ? content : `${content}\n` };
+  const filename = cardFilename(cardTitle, savedAt);
+  return { filename, title: cardTitle, content: content.endsWith('\n') ? content : `${content}\n` };
 }

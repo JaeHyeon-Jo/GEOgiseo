@@ -6,9 +6,9 @@ import {
 } from '@geogiseo/core';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { Keyboard } from '@capacitor/keyboard';
-import {
-  companyFileMarkdown, exportMemoToFiles, loadCompanyFileHistory, recordCompanyFile,
-} from './company-export.js';
+import { companyFileMarkdown, exportMemoToFiles } from './company-export.js';
+import { recordCompanyFile } from './company-history.js';
+import { CompanyFileHistory } from './CompanyFileHistory.js';
 import { CompanyMailHistory } from './CompanyMail.js';
 import { loadCompanyMailHistory } from './company-mail.js';
 import { getCurrentFix, getQuickFix } from './geolocation.js';
@@ -668,7 +668,6 @@ export default function App() {
     if (!companyExportSupported) return [];
     try { return loadCompanyMailHistory(); } catch { return null; }
   });
-  const [companyFiles, setCompanyFiles] = useState(() => companyExportSupported ? loadCompanyFileHistory() : []);
   const [saving, setSaving] = useState(false);
   const [companySaved, setCompanySaved] = useState('');
   const [documentView, setDocumentView] = useState<DocumentView>('memos');
@@ -1039,13 +1038,13 @@ export default function App() {
       const file = companyFileMarkdown(draft.title, bodyWithAppend(draft));
       if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
       const filename = await exportMemoToFiles(file);
-      setCompanySaved(filename);
-      if (tab === 'new') closeDraft();
       try {
-        setCompanyFiles(recordCompanyFile(filename));
+        await recordCompanyFile({ ...file, filename });
       } catch {
         setError('파일을 저장했지만 회사 저장 이력을 기록하지 못했어요.');
       }
+      setCompanySaved(filename);
+      if (tab === 'new') closeDraft();
     } catch (e) {
       if ((e as { code?: string })?.code !== 'CANCELLED') {
         const message = e instanceof Error ? e.message : String(e);
@@ -1845,48 +1844,39 @@ export default function App() {
       )}
 
       {tab === 'notes' && (
-        documentView === 'reading' ? <ReadingTab navigation={documentNavigation} /> : (
+        documentView === 'reading' ? <ReadingTab navigation={documentNavigation} /> :
+        documentView === 'company' ? (
+          <CompanyFileHistory navigation={documentNavigation}>
+            {(mailHistory === null || mailHistory.length > 0) && (
+              <details className="past-company-mail">
+                <summary>이전 메일 이력</summary>
+                <CompanyMailHistory entries={mailHistory} />
+              </details>
+            )}
+          </CompanyFileHistory>
+        ) : (
           <div className="tab-pane">
             <div className="tab-header"><strong>문서</strong></div>
             {documentNavigation}
-            {documentView === 'company' ? (
-              <div className="reader-scroll">
-                {companyFiles.length ? companyFiles.map(({ filename, savedAt }, index) => (
-                  <div key={`${savedAt}-${index}`} className="reader-item company-file-entry">
-                    <strong>{filename}</strong>
-                    <span>{new Date(savedAt).toLocaleString('ko')}</span>
-                  </div>
-                )) : <p className="muted">회사 파일 저장 이력이 없어요.</p>}
-                {(mailHistory === null || mailHistory.length > 0) && (
-                  <details className="past-company-mail">
-                    <summary>이전 메일 이력</summary>
-                    <CompanyMailHistory entries={mailHistory} />
-                  </details>
-                )}
-              </div>
-            ) : (
-              <>
-                <div className="note-search">
-                  <input type="search" placeholder="메모 검색" aria-label="메모 검색" value={noteQuery}
-                    onFocus={() => setOpenMemoActions(null)} onChange={e => setNoteQuery(e.target.value)} />
-                </div>
-                <div className="reader-scroll recent-memo-list" onScroll={() => setOpenMemoActions(null)} onClick={event => {
-                  if (event.target === event.currentTarget) setOpenMemoActions(null);
-                }}>
-                  {notesLoading && <p className="muted" role="status">메모를 불러오는 중…</p>}
-                  {!notesLoading && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
-                  {searchResults
-                    ? searchResults.map(renderSelectableMemo)
-                    : sortedNoteGroups.map((group, index) => (
-                      <section key={index} className="timeline-group">
-                        <h2 className="timeline-date-header">{group.header}</h2>
-                        {group.items.map(renderSelectableMemo)}
-                      </section>
-                    ))}
-                  {searchResults?.length === 0 && notes.length > 0 && <p className="muted">검색 결과가 없어요.</p>}
-                </div>
-              </>
-            )}
+            <div className="note-search">
+              <input type="search" placeholder="메모 검색" aria-label="메모 검색" value={noteQuery}
+                onFocus={() => setOpenMemoActions(null)} onChange={e => setNoteQuery(e.target.value)} />
+            </div>
+            <div className="reader-scroll recent-memo-list" onScroll={() => setOpenMemoActions(null)} onClick={event => {
+              if (event.target === event.currentTarget) setOpenMemoActions(null);
+            }}>
+              {notesLoading && <p className="muted" role="status">메모를 불러오는 중…</p>}
+              {!notesLoading && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
+              {searchResults
+                ? searchResults.map(renderSelectableMemo)
+                : sortedNoteGroups.map((group, index) => (
+                  <section key={index} className="timeline-group">
+                    <h2 className="timeline-date-header">{group.header}</h2>
+                    {group.items.map(renderSelectableMemo)}
+                  </section>
+                ))}
+              {searchResults?.length === 0 && notes.length > 0 && <p className="muted">검색 결과가 없어요.</p>}
+            </div>
           </div>
         )
       )}

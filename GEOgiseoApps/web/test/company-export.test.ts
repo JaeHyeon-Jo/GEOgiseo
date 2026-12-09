@@ -1,12 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  companyFileMarkdown, exportMemoToFiles, loadCompanyFileHistory, recordCompanyFile,
-} from '../src/company-export.js';
+import { companyFileMarkdown, exportMemoToFiles } from '../src/company-export.js';
 
 const plugin = vi.hoisted(() => ({ exportNote: vi.fn() }));
 vi.mock('@capacitor/core', () => ({ registerPlugin: () => plugin }));
 
-const saved = new Map<string, string>();
 const savedAt = new Date(2026, 11, 9, 14, 4, 5, 123);
 const suffix = ' 1209-140405-123.md';
 const filename = '테스트' + suffix;
@@ -15,11 +12,6 @@ const defaultHeader = '---\n상태: 새로 들어옴\n---\n';
 
 beforeEach(() => {
   vi.resetAllMocks();
-  saved.clear();
-  vi.stubGlobal('localStorage', {
-    getItem: (key: string) => saved.get(key) ?? null,
-    setItem: (key: string, value: string) => saved.set(key, value),
-  });
 });
 
 describe('회사 메모 Markdown', () => {
@@ -27,6 +19,7 @@ describe('회사 메모 Markdown', () => {
     const body = '\n# 매출검수 화면 수정 메모\n\n- [ ] 확인\n    추가 내용';
     expect(companyFileMarkdown('', body, savedAt)).toEqual({
       filename: '매출검수 화면 수정 메모' + suffix,
+      title: '매출검수 화면 수정 메모',
       content: defaultHeader + body + '\n',
     });
   });
@@ -34,6 +27,7 @@ describe('회사 메모 Markdown', () => {
   it('별도 제목은 파일명에 쓰고 본문에는 머리말을 붙인다', () => {
     expect(companyFileMarkdown('회의 #1', '결정 사항', savedAt)).toEqual({
       filename: '회의 1' + suffix,
+      title: '회의 #1',
       content: defaultHeader + '결정 사항\n',
     });
   });
@@ -56,6 +50,7 @@ describe('회사 메모 Markdown', () => {
     const body = `\r\n---\r\n상태: ${status}\r\n상대: 담당자\r\n기한: 2026-12-12\r\n---\r\n- 검수 화면 수정\r\n`;
     expect(companyFileMarkdown('', body, savedAt)).toEqual({
       filename: '검수 화면 수정' + suffix,
+      title: '검수 화면 수정',
       content: `---\n상태: ${status}\n상대: 담당자\n기한: 2026-12-12\n---\n- 검수 화면 수정\r\n`,
     });
   });
@@ -77,9 +72,11 @@ describe('회사 파일의 건별 내보내기', () => {
     const savedFilename = filename.replace(/\.md$/, '-2.md');
     plugin.exportNote.mockResolvedValue({ filename: savedFilename });
     await expect(exportMemoToFiles(testFile)).resolves.toBe(savedFilename);
-    expect(plugin.exportNote).toHaveBeenCalledWith(testFile);
-    expect(loadCompanyFileHistory()).toEqual([]);
-    recordCompanyFile(savedFilename);
-    expect(loadCompanyFileHistory()).toEqual([{ filename: savedFilename, savedAt: expect.any(Number) }]);
+    expect(plugin.exportNote).toHaveBeenCalledWith({ filename, content: testFile.content });
+  });
+
+  it('파일 제공자가 file을 돌려주면 내보낼 때 만든 이름을 사용한다', async () => {
+    plugin.exportNote.mockResolvedValue({ filename: 'file' });
+    await expect(exportMemoToFiles(testFile)).resolves.toBe(filename);
   });
 });
