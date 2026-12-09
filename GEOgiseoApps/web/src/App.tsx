@@ -1732,7 +1732,10 @@ export default function App() {
 
   return (
     <div className="app">
-      {error && <div className="error" onClick={() => setError(null)}>⚠ {error}</div>}
+      {error && (
+        // 저장 버튼의 터치 도중 표시된 배너가 같은 터치의 클릭으로 닫히지 않게 한다.
+        <div className="error" onPointerDown={() => setError(null)}>⚠ {error}</div>
+      )}
       {companySaved && !draft && <div className="undo-toast" role="status"><span>{companySaved} 저장됨</span></div>}
       {pendingDeletion && (
         <div className="undo-toast memo-undo-toast">
