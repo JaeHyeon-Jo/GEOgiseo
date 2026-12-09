@@ -14,7 +14,8 @@
 | `packages/mcp-server` | 로컬 마크다운 Vault용 MCP 서버 |
 | `GEOgiseoApps/web/src` | React 화면, 노트 편집, Vault·위치·네이티브 지도·Watch 연결 |
 | `GEOgiseoApps/web/src/places.ts` | 즐겨찾기 JSON 검증·기존 앱 데이터 이관·보관함 저장/복원 |
-| `GEOgiseoApps/web/src/company-export.ts` | iPhone의 Markdown 한 건 파일 내보내기와 로컬 저장 이력 |
+| `GEOgiseoApps/web/src/company-export.ts` | iPhone에서 내보낼 Markdown 파일과 제목 생성 |
+| `GEOgiseoApps/web/src/company-history.ts` | 회사 파일의 기기 내 저장 이력과 이전 이력 읽기 |
 | `GEOgiseoApps/web/src/company-mail.ts` | 이전 앱 버전의 메일 이력 읽기 |
 | `services/company-mail` | 이전 앱 버전이 사용하던 독립 Node 발송 서비스 소스 |
 | `GEOgiseoApps/web/ios/App/App` | iPhone 앱, WatchSessionManager·WatchBridgePlugin |
@@ -48,11 +49,12 @@
 5. 기존 인수인계 `docs/XCODE_MACBOOK.md`는 이 파일로 통합했다. 오래된 임시 브랜치·`apps/web` 경로·iOS 신규 생성 안내를 현재 실행 절차로 갱신했다.
 6. 즐겨찾기는 연결한 보관함 루트의 `geogiseo-places.json`(`version: 1`, `places` 목록)을 원본으로 쓰고 기존 `localStorage` 키 `geogiseo-places`는 캐시로 유지한다. 파일이 없을 때만 앱 데이터를 이관하고 기존 파일(빈 목록 포함)이 있으면 파일을 우선한다. 읽기·파싱 오류 시 덮어쓰지 않으며 재시도 전 즐겨찾기 편집을 막는다. 보관함 미연결 상태는 앱 내부 저장만 한다. 폴더 변경 시 대상 파일을 불러오며, 대상 파일이 없으면 현재 캐시를 복사한다.
 7. iPhone 메모의 `저장`은 개인 보관함에 기록한다. 오른쪽 위 `회사 저장`은 iOS 파일 저장 화면을 바로 열고 제목과 본문이 들어간 Markdown 한 건을 내보낸다. 키보드가 열린 상태에서는 터치 시작에 버튼을 처리하고 이어지는 클릭을 건너뛴다. Watch 수신 큐는 개인 보관함에 기록한다.
-8. 파일 저장이 끝나면 파일명과 시각을 기기 내 `문서 → 회사 저장 이력`에 남긴다. 이전 메일 이력은 이 화면에서 읽을 수 있다.
+8. 파일 저장이 끝나면 파일명·저장 시각·제목·내보낸 Markdown을 기기 내 IndexedDB에 한 건으로 기록한다. `문서 → 회사 저장 이력`에서 제목을 누르면 저장 당시 본문을 읽을 수 있다. 이전 앱이 남긴 파일명·시각과 메일 이력도 읽으며, 파일명이 `file`인 기존 항목에는 이전 저장 기록과 본문 확인 안내를 표시한다.
 9. 회사 파일은 한 건당 오늘 탭 카드 한 장이다. 제목이 없으면 본문의 첫 비어 있지 않은 줄에서 제목을 가져온다. 제목을 NFC로 정규화하고 금지 문자를 정리한 뒤 동명 파일 충돌을 줄이기 위해 기기의 저장 시각을 `MMDD-HHmmss-SSS` 형식으로 붙인다. 기본 머리말은 파일 첫 줄부터 `---`, `상태: 새로 들어옴`, `---`로 쓴다. 붙여 넣은 카드 머리말의 상태·상대·기한을 지원한다. iOS 파일 저장 화면에서 기존 회사 Vault의 `01_Daily`를 대상으로 선택한다.
 
 ## 현재 상태
 
+- `fix/company-save-history-reader`에서 iOS 파일 저장 후 `file`로 표시되던 이력의 제목과 본문 읽기를 수정했다. 시스템 응답에 Markdown 파일명이 없으면 내보낼 때 만든 파일명을 사용한다. 서버 빌드·타입 검사·테스트와 `ios:sync`를 통과했고, 모의 iPhone에서 같은 제목의 별도 이력, 취소, 저장 오류, 재실행 후 본문, 이전 파일·메일 이력을 확인했다. 원격 Verify·TestFlight·실기기는 미확인이다.
 - `fix/company-export-today-card`에서 iPhone 회사 저장 파일을 오늘 탭 카드 형식으로 변경했다. 서버 전체 빌드·타입 검사·테스트 및 `ios:sync`를 통과했다. 모의 iPhone에서 신규·기존 메모 내보내기, 첫 터치, 입력 오류, 취소, 회사 저장 이력, 개인 저장을 확인했다. 원격 Verify·TestFlight·실기기 OneDrive와 오늘 탭 인식은 미확인이다.
 - `fix/company-export-ascii-filenames`에서 토글과 메일 발송·설정 화면을 제거하고 두 저장 버튼을 연결했다. 회사 내보내기의 파일명 정규화, 본문 보존, 워크스페이스 테스트와 `ios:sync`를 확인했다. 모의 iOS 브라우저에서 키보드가 열린 새 메모·기존 메모의 첫 터치, 회사 파일 한 건 전달, 취소 후 본문 보존, 저장 이력과 320·390px 헤더 위치를 확인했다. TestFlight와 회사 PC의 실제 파일 열기는 미검증이다.
 - `feature/company-mail-and-recent-memos`에서 문서 탭에 `최근 메모`, `위클리·문서`, `회사 메일`을 표시한다. 새 개인 메모 저장 뒤 최근 목록을 열고, 회사 메일 요청 뒤에는 본문·수신 주소·접수 여부를 확인할 수 있는 이력으로 이동한다. 과거 파일 앱 내보내기에는 앱의 메일 이력이 없다. 운영 발신 도메인·발송 키·서버 주소 연결과 실수신은 미확인이다.
