@@ -1,7 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import {
-  loadCompanyFileHistory, loadLegacyCompanyFileHistory, type SavedCompanyFile,
-} from './company-history.js';
+import { useState, type ReactNode } from 'react';
+import type { SavedCompanyFile } from './company-history.js';
 import { ReadingContent } from './ReadingContent.js';
 
 function knownFilename(entry: SavedCompanyFile): string {
@@ -13,23 +11,15 @@ function historyTitle(entry: SavedCompanyFile): string {
   return entry.title || knownFilename(entry).replace(/(?: \d{4}-\d{6}-\d{3})?\.md$/i, '') || '이전 저장 기록';
 }
 
-export function CompanyFileHistory({ navigation, children }: { navigation: ReactNode; children?: ReactNode }) {
-  const [entries, setEntries] = useState(loadLegacyCompanyFileHistory);
+export function CompanyFileHistory({ navigation, children, entries, status, openNote }: {
+  navigation: ReactNode;
+  children?: ReactNode;
+  entries: SavedCompanyFile[];
+  status: 'loading' | 'ready' | 'error';
+  openNote: (id: string) => boolean;
+}) {
   const [selected, setSelected] = useState<SavedCompanyFile | null>(null);
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const selectedFilename = selected ? knownFilename(selected) : '';
-
-  useEffect(() => {
-    let active = true;
-    loadCompanyFileHistory().then(entries => {
-      if (!active) return;
-      setEntries(entries);
-      setStatus('ready');
-    }, () => {
-      if (active) setStatus('error');
-    });
-    return () => { active = false; };
-  }, []);
 
   return (
     <div className="tab-pane">
@@ -43,9 +33,11 @@ export function CompanyFileHistory({ navigation, children }: { navigation: React
           <h2>{historyTitle(selected)}</h2>
           <p className="muted small">{new Date(selected.savedAt).toLocaleString('ko')}</p>
           {selectedFilename && <p className="muted small">{selectedFilename}</p>}
-          {selected.content === undefined
-            ? <p>이전 버전에서는 저장 시각과 파일명만 기록했어요. 본문은 파일 앱의 저장 위치에서 열 수 있어요.</p>
-            : <ReadingContent content={selected.content} />}
+          {selected.noteId
+            ? <p>현재 보관함에서 연결된 내 노트를 찾을 수 없어요. 회사 파일은 저장한 위치에서 열 수 있어요.</p>
+            : selected.content === undefined
+              ? <p>이전 버전에서는 저장 시각과 파일명만 기록했어요. 본문은 파일 앱의 저장 위치에서 열 수 있어요.</p>
+              : <ReadingContent content={selected.content} />}
         </div>
       ) : (
         <>
@@ -59,7 +51,9 @@ export function CompanyFileHistory({ navigation, children }: { navigation: React
                 key={`${entry.savedAt}-${index}`}
                 type="button"
                 className="reader-item company-file-entry"
-                onClick={() => setSelected(entry)}
+                onClick={() => {
+                  if (!entry.noteId || !openNote(entry.noteId)) setSelected(entry);
+                }}
               >
                 <strong>{historyTitle(entry)}</strong>
                 <span>{new Date(entry.savedAt).toLocaleString('ko')}</span>
