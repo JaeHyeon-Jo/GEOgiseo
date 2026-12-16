@@ -7,7 +7,9 @@ import {
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { Keyboard } from '@capacitor/keyboard';
 import { companyFileMarkdown, exportMemoToFiles } from './company-export.js';
-import { recordCompanyFile } from './company-history.js';
+import {
+  companyNoteId, companyNoteIdField, loadCompanyFileHistory, loadLegacyCompanyFileHistory, recordCompanyFile,
+} from './company-history.js';
 import { CompanyFileHistory } from './CompanyFileHistory.js';
 import { CompanyMailHistory } from './CompanyMail.js';
 import { loadCompanyMailHistory } from './company-mail.js';
@@ -669,7 +671,9 @@ export default function App() {
     try { return loadCompanyMailHistory(); } catch { return null; }
   });
   const [saving, setSaving] = useState(false);
-  const [companySaved, setCompanySaved] = useState('');
+  const [saveFeedback, setSaveFeedback] = useState('');
+  const [companyHistory, setCompanyHistory] = useState(() => companyExportSupported ? loadLegacyCompanyFileHistory() : []);
+  const [companyHistoryStatus, setCompanyHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [documentView, setDocumentView] = useState<DocumentView>('memos');
   const [openMemoActions, setOpenMemoActions] = useState<string | null>(null);
   const [locating, setLocating] = useState(false);
@@ -704,14 +708,28 @@ export default function App() {
     () => new Set(notes.flatMap((note) => note.path ? [notePathKey(note.path)] : [])),
     [notes],
   );
+  const exportedNoteIds = useMemo(() => new Set(companyHistory.map(entry => entry.noteId)), [companyHistory]);
 
   useEffect(() => setOpenMemoActions(null), [tab, documentView, noteQuery]);
 
   useEffect(() => {
-    if (!companySaved) return;
-    const timeout = window.setTimeout(() => setCompanySaved(''), 3600);
+    if (!companyExportSupported) return;
+    let active = true;
+    loadCompanyFileHistory().then(entries => {
+      if (!active) return;
+      setCompanyHistory(entries);
+      setCompanyHistoryStatus('ready');
+    }, () => {
+      if (active) setCompanyHistoryStatus('error');
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!saveFeedback) return;
+    const timeout = window.setTimeout(() => setSaveFeedback(''), 3600);
     return () => window.clearTimeout(timeout);
-  }, [companySaved]);
+  }, [saveFeedback]);
 
   // 신선한(이번 세션) 위치만 캐시에 저장 → 다음 콜드 스타트에서 타임스탬프로 신선도 판단
   useEffect(() => {
@@ -1028,39 +1046,38 @@ export default function App() {
     if (await deleteNoteByPath(draft.base.path)) closeDraft();
   }
 
-  async function saveCompanyFile() {
-    if (!draft || savingRef.current || (tab === 'new' && !draft.body.trim())) return;
-    savingRef.current = true;
-    setSaving(true);
-    setCompanySaved('');
-    setError(null);
+  async function saveCompanyFile(note: LocationNote, noteId: string) {
     try {
-      const file = companyFileMarkdown(draft.title, bodyWithAppend(draft));
+      const file = companyFileMarkdown(note.title ?? '', note.body);
       if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
       const filename = await exportMemoToFiles(file);
       try {
-        await recordCompanyFile({ ...file, filename });
+        const entry = await recordCompanyFile(filename, file.title, noteId);
+        setCompanyHistory(entries => [entry, ...entries]);
       } catch {
-        setError('파일을 저장했지만 회사 저장 이력을 기록하지 못했어요.');
+        setError('회사 파일은 저장했지만 노트에 회사 저장 표시를 남기지 못했어요.');
       }
-      setCompanySaved(filename);
-      if (tab === 'new') closeDraft();
+      setSaveFeedback('내 노트와 회사에 저장했어요.');
     } catch (e) {
-      if ((e as { code?: string })?.code !== 'CANCELLED') {
+      if ((e as { code?: string })?.code === 'CANCELLED') {
+        setSaveFeedback('내 노트에 저장했어요.');
+      } else {
         const message = e instanceof Error ? e.message : String(e);
-        setError(`메모 내보내기 실패 · ${message}`);
+        setError(`내 노트에 저장했어요. 회사 저장 실패 · ${message}`);
       }
-    } finally {
-      setSaving(false);
-      savingRef.current = false;
     }
   }
 
-  async function saveDraft() {
+  async function saveDraft(forCompany = false) {
     if (!draft || savingRef.current) return;
     const isNew = tab === 'new';
     if (!draft.body.trim() && isNew) return; // 내용 없으면 저장 안 함
     setError(null);
+    setSaveFeedback('');
+    if (forCompany && source.kind !== 'folder') {
+      setError('회사 저장을 하려면 설정에서 내 보관함을 연결해 주세요.');
+      return;
+    }
     const lat = Number(draft.lat);
     const lng = Number(draft.lng);
     // 신규 노트는 작성 사이에 도착한 최신(정밀) 위치를 우선 사용.
@@ -1070,7 +1087,8 @@ export default function App() {
 
     // 기존 노트: 변경 없으면 저장 없이 닫기 (불필요한 refresh 방지)
     const locChanged = draft.lat !== draft._initLat || draft.lng !== draft._initLng;
-    if (!isNew && !draft.appendBody.trim() && draft.body === draft._initBody && !locChanged) {
+    const unchanged = !isNew && !draft.appendBody.trim() && draft.body === draft._initBody && !locChanged;
+    if (unchanged && !forCompany) {
       setExistingMode(tab === 'notes' ? 'read' : 'preview');
       return;
     }
@@ -1102,7 +1120,13 @@ export default function App() {
     // 제목: 파일에 원래 있던 title만 그대로 보존. 본문에서 새로 유도하지 않는다.
     const title = !isNew ? (base?.title || undefined) : undefined;
 
-    const note: LocationNote = {
+    const existingId = base ? companyNoteId(base) : undefined;
+    const exportNoteId = forCompany ? existingId ?? crypto.randomUUID() : undefined;
+    const extraFrontmatter = exportNoteId && !existingId
+      ? { ...base?.extraFrontmatter, [companyNoteIdField]: exportNoteId }
+      : base?.extraFrontmatter ?? {};
+
+    const note: LocationNote = unchanged && base ? { ...base, path, extraFrontmatter } : {
       path,
       ...(title ? { title } : {}),
       location: eff,
@@ -1111,7 +1135,7 @@ export default function App() {
       ...(placeName ? { place: placeName } : (draft.place.trim() ? { place: draft.place.trim() } : {})),
       ...(draft.accuracy !== undefined ? { accuracy: draft.accuracy } : {}),
       tags: normalizeTags(mergedTagsStr),
-      extraFrontmatter: base?.extraFrontmatter ?? {},
+      extraFrontmatter,
       body: finalBody,
     };
 
@@ -1119,7 +1143,7 @@ export default function App() {
     setSaving(true);
     try {
       let savedPath = path;
-      if (source.kind === 'folder') {
+      if (source.kind === 'folder' && (!unchanged || !existingId)) {
         await source.vault.write(note);
         try {
           const loaded = await refresh();
@@ -1133,6 +1157,7 @@ export default function App() {
       }
       const savedNote = { ...note, path: savedPath };
       setNotes(prev => [...prev.filter(item => item.path !== savedPath), savedNote]);
+      if (exportNoteId) await saveCompanyFile(savedNote, exportNoteId);
       if (tab === 'new') {
         setDraft(null);
         setNoteQuery('');
@@ -1145,7 +1170,8 @@ export default function App() {
         setSelectedPath(savedPath);
       }
     } catch (e) {
-      setError((e as Error).message);
+      const message = (e as Error).message;
+      setError(forCompany ? `내 노트 저장 실패 · ${message}` : message);
     } finally {
       setSaving(false);
       savingRef.current = false;
@@ -1606,18 +1632,20 @@ export default function App() {
       className="fse-save fse-company-save"
       keyboardOpen={keyboardH > 0}
       disabled={saving || (tab === 'new' && !draft?.body.trim())}
-      onAction={() => void saveCompanyFile()}
+      onAction={() => void saveDraft(true)}
     >회사 저장</EditorActionButton>
   );
-  const companySaveFeedback = companySaved && (
-    <div className="company-save-status muted small" role="status">{companySaved} 저장됨</div>
+  const companySaveFeedback = saveFeedback && (
+    <div className="company-save-status muted small" role="status">{saveFeedback}</div>
   );
   const renderSelectableMemo = (note: LocationNote) => {
     const path = note.path;
     if (!path) return null;
     const title = note.title?.trim() || notePreview(note.body).first;
     const time = note.capturedAt ? (searchResults ? fmtWhen(note.capturedAt) : fmtTime(note.capturedAt)) : '';
-    const details = [time, note.place].filter(Boolean).join(' · ');
+    const noteId = companyNoteId(note);
+    const companyStatus = noteId && exportedNoteIds.has(noteId) ? '회사 저장됨' : '';
+    const details = [time, companyStatus, note.place].filter(Boolean).join(' · ');
     return (
       <SwipeToDelete
         key={path}
@@ -1735,7 +1763,7 @@ export default function App() {
         // 저장 버튼의 터치 도중 표시된 배너가 같은 터치의 클릭으로 닫히지 않게 한다.
         <div className="error" onPointerDown={() => setError(null)}>⚠ {error}</div>
       )}
-      {companySaved && !draft && <div className="undo-toast" role="status"><span>{companySaved} 저장됨</span></div>}
+      {saveFeedback && !draft && <div className="undo-toast" role="status"><span>{saveFeedback}</span></div>}
       {pendingDeletion && (
         <div className="undo-toast memo-undo-toast">
           <div className="memo-undo-copy" role="status">
@@ -1846,7 +1874,17 @@ export default function App() {
       {tab === 'notes' && (
         documentView === 'reading' ? <ReadingTab navigation={documentNavigation} /> :
         documentView === 'company' ? (
-          <CompanyFileHistory navigation={documentNavigation}>
+          <CompanyFileHistory
+            navigation={documentNavigation}
+            entries={companyHistory}
+            status={companyHistoryStatus}
+            openNote={id => {
+              const note = notes.find(item => companyNoteId(item) === id);
+              if (!note?.path) return false;
+              selectNote(note.path, 'read');
+              return true;
+            }}
+          >
             {(mailHistory === null || mailHistory.length > 0) && (
               <details className="past-company-mail">
                 <summary>이전 메일 이력</summary>

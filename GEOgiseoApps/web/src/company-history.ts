@@ -1,14 +1,21 @@
-import type { CompanyMarkdownFile } from './company-export.js';
+import type { LocationNote } from '@geogiseo/core';
 
 export type SavedCompanyFile = {
   filename: string;
   savedAt: number;
   title?: string;
+  noteId?: string;
   content?: string;
 };
 
+export const companyNoteIdField = 'geogiseo_company_note_id';
 const historyKey = 'geogiseo.company.files';
 const storeName = 'files';
+
+export function companyNoteId(note: LocationNote): string | undefined {
+  const id = note.extraFrontmatter[companyNoteIdField];
+  return typeof id === 'string' && id ? id : undefined;
+}
 
 export function loadLegacyCompanyFileHistory(): SavedCompanyFile[] {
   try {
@@ -46,8 +53,8 @@ export async function loadCompanyFileHistory(): Promise<SavedCompanyFile[]> {
   }
 }
 
-export async function recordCompanyFile(file: CompanyMarkdownFile): Promise<void> {
-  const entry = { ...file, savedAt: Date.now() };
+export async function recordCompanyFile(filename: string, title: string, noteId: string): Promise<SavedCompanyFile> {
+  const entry = { filename, title, noteId, savedAt: Date.now() };
   const db = await openCompanyHistory();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -56,6 +63,7 @@ export async function recordCompanyFile(file: CompanyMarkdownFile): Promise<void
       transaction.onabort = () => reject(transaction.error);
       transaction.objectStore(storeName).add(entry);
     });
+    return entry;
   } finally {
     db.close();
   }
