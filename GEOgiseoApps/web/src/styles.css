@@ -433,6 +433,7 @@ button.link.map-period-reset {
   flex-shrink: 0;
 }
 
+.compose-header > :first-child:not(:only-child) { margin-right: auto; }
 .compose-header {
   justify-content: flex-end;
   padding-bottom: 0;

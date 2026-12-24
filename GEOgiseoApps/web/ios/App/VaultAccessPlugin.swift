@@ -12,6 +12,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     public let jsName = "VaultAccess"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "pickFolder", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "checkFolder", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readNotes", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writeNote", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportNote", returnType: CAPPluginReturnPromise),
@@ -24,6 +25,8 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     private var pickCall: CAPPluginCall?
     private var exportFile: URL?
     private let fileQueue = DispatchQueue(label: "app.geogiseo.vault-files", qos: .userInitiated)
+    // iCloud 본문 다운로드가 저장·즐겨찾기·폴더 확인을 가로막지 않게 한다.
+    private let scanQueue = DispatchQueue(label: "app.geogiseo.vault-scan", qos: .utility)
     private let maximumNoteSize = 5 * 1024 * 1024
     private let maximumPlacesSize = 1024 * 1024
     private let placesFilename = "geogiseo-places.json"
@@ -127,11 +130,61 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
         }
     }
 
+    @objc func checkFolder(_ call: CAPPluginCall) {
+        guard let bookmark = call.getString("bookmark") else { call.reject("bookmark 가 필요합니다."); return }
+        fileQueue.async {
+            do {
+                let (url, refreshed) = try self.resolveBookmark(bookmark)
+                let didAccess = url.startAccessingSecurityScopedResource()
+                defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+                let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isReadableKey])
+                guard values.isDirectory == true, values.isReadable != false else {
+                    throw self.vaultError(code: 2, description: "보관함 폴더에 접근할 수 없습니다.")
+                }
+                if let refreshed { call.resolve(["bookmark": refreshed]) }
+                else { call.resolve([:]) }
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
+    }
+
+    // 개인 보관함 한 곳만 보호된 앱 캐시 디렉터리에 보관한다.
+    // 목록과 접근 경로는 매번 다시 확인한다. 수동 새로고침은 모든 원문을 읽는다.
+    private struct CachedNote: Codable {
+        let modified: Date
+        let created: Date?
+        let size: Int
+        let content: String
+    }
+
+    private struct NoteCache: Codable {
+        let root: String
+        var entries: [String: CachedNote] = [:]
+
+        static func read(from url: URL?, root: String) -> NoteCache {
+            guard let url, let data = try? Data(contentsOf: url),
+                  let cache = try? PropertyListDecoder().decode(Self.self, from: data),
+                  cache.root == root else { return NoteCache(root: root) }
+            return cache
+        }
+
+        func save(to url: URL) {
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            guard let data = try? encoder.encode(self) else { return }
+            try? data.write(to: url, options: [.atomic, .completeFileProtection])
+        }
+    }
+
     // MARK: - 노트 읽기
 
     @objc func readNotes(_ call: CAPPluginCall) {
         guard let bookmark = call.getString("bookmark") else { call.reject("bookmark 가 필요합니다."); return }
-        fileQueue.async { [weak self] in
+        let useCache = call.getBool("useCache")
+        // 문서 탭은 기존 읽기·Weekly 쓰기 순서를 유지하고 캐시를 사용하지 않는다.
+        let queue = useCache == nil ? fileQueue : scanQueue
+        queue.async { [weak self] in
             guard let self else { return }
             do {
                 let (folderURL, refreshed) = try self.resolveBookmark(bookmark)
@@ -144,7 +197,16 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
                 }
                 var notes: [[String: String]] = []
                 var skippedNoteCount = 0
-                let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+                let root = self.canonicalURL(folderURL)
+                let cacheURL: URL? = useCache == nil ? nil : FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+                    .first?.appendingPathComponent("geogiseo-notes-v1.plist")
+                let previous = NoteCache.read(from: useCache == true ? cacheURL : nil, root: root.path)
+                var next = NoteCache(root: root.path)
+                var reused = 0
+                var remainingBytes = 12 * 1024 * 1024
+                var keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+                if cacheURL != nil { keys += [.contentModificationDateKey, .creationDateKey] }
+                let keySet = Set(keys)
                 guard let enumerator = FileManager.default.enumerator(
                     at: folderURL,
                     includingPropertiesForKeys: keys,
@@ -156,22 +218,43 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
                 while let fileURL = enumerator.nextObject() as? URL {
                     guard fileURL.pathExtension.lowercased() == "md" else { continue }
                     do {
-                        let values = try fileURL.resourceValues(forKeys: Set(keys))
+                        let values = try fileURL.resourceValues(forKeys: keySet)
                         guard values.isRegularFile == true,
                               values.isSymbolicLink != true,
                               (values.fileSize ?? 0) <= self.maximumNoteSize else {
                             skippedNoteCount += 1
                             continue
                         }
-                        let safeURL = try self.validatedExistingNoteURL(fileURL, in: folderURL)
-                        let content = try String(contentsOf: safeURL, encoding: .utf8)
-                        notes.append(["path": self.relativePath(of: safeURL, base: folderURL), "content": content])
+                        let safeURL = try self.validatedExistingNoteURL(fileURL, canonicalRoot: root)
+                        let path = self.relativePath(of: safeURL, base: root)
+                        let content: String
+                        if cacheURL != nil, let modified = values.contentModificationDate,
+                           let size = values.fileSize, size <= remainingBytes {
+                            let entry: CachedNote
+                            if let old = previous.entries[path], old.modified == modified,
+                               old.created == values.creationDate, old.size == size {
+                                entry = old
+                                reused += 1
+                            } else {
+                                let text = try String(contentsOf: safeURL, encoding: .utf8)
+                                entry = CachedNote(modified: modified, created: values.creationDate, size: size, content: text)
+                            }
+                            content = entry.content
+                            next.entries[path] = entry
+                            remainingBytes -= size
+                        } else {
+                            content = try String(contentsOf: safeURL, encoding: .utf8)
+                        }
+                        notes.append(["path": path, "content": content])
                     } catch {
                         // 파일 하나의 일시적 다운로드/인코딩 문제가 전체 vault 읽기를 막지 않게 한다.
                         skippedNoteCount += 1
                     }
                 }
 
+                if let cacheURL, useCache == false || reused != previous.entries.count || reused != next.entries.count {
+                    next.save(to: cacheURL)
+                }
                 var result: [String: Any] = [
                     "notes": notes,
                     "skippedNoteCount": skippedNoteCount,
@@ -267,7 +350,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     private func writeUniqueNote(_ content: String, filename: String, in folderURL: URL) throws -> String {
         let values = try folderURL.resourceValues(forKeys: [.isDirectoryKey])
         guard values.isDirectory == true else {
-            throw vaultError(code: 2, description: "회사 저장 폴더에 접근할 수 없습니다.")
+            throw vaultError(code: 2, description: "보관함 폴더에 접근할 수 없습니다.")
         }
         let stem = (filename as NSString).deletingPathExtension
         for number in 1...1000 {
@@ -275,6 +358,10 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
             let url = try validatedNoteURL(for: candidate, in: folderURL)
             do {
                 try writeMarkdown(content, to: url, keepBoth: true)
+                // 파일 제공자가 한글을 다른 정규화 형식으로 저장해도 같은 경로로 편집한다.
+                if let actual = try? url.resourceValues(forKeys: [.nameKey]).name, actual == candidate {
+                    return actual
+                }
                 return candidate
             } catch let error as CocoaError where error.code == .fileWriteFileExists {
                 continue
@@ -319,7 +406,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
                 defer { if didAccess { folderURL.stopAccessingSecurityScopedResource() } }
 
                 let fileURL = try self.validatedNoteURL(for: path, in: folderURL)
-                let safeURL = try self.validatedExistingNoteURL(fileURL, in: folderURL)
+                let safeURL = try self.validatedExistingNoteURL(fileURL, canonicalRoot: self.canonicalURL(folderURL))
                 var coordinationError: NSError?
                 var deleteError: Error?
                 NSFileCoordinator().coordinate(writingItemAt: safeURL, options: .forDeleting, error: &coordinationError) { coordURL in
@@ -492,18 +579,21 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
         return pending.reduce(existing.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }
     }
 
-    private func validatedExistingNoteURL(_ fileURL: URL, in folderURL: URL) throws -> URL {
+    private func validatedExistingNoteURL(_ fileURL: URL, canonicalRoot: URL) throws -> URL {
         let resolved = canonicalURL(fileURL)
         guard resolved.pathExtension.lowercased() == "md" else {
             throw vaultError(code: 2, description: "Markdown(.md) 노트만 사용할 수 있습니다.")
         }
-        try ensureInsideVault(resolved, base: folderURL)
+        try ensureInsideVault(resolved, canonicalRoot: canonicalRoot)
         return resolved
     }
 
     private func ensureInsideVault(_ candidate: URL, base folderURL: URL) throws {
-        let base = canonicalURL(folderURL)
-        let baseComponents = base.pathComponents
+        try ensureInsideVault(candidate, canonicalRoot: canonicalURL(folderURL))
+    }
+
+    private func ensureInsideVault(_ candidate: URL, canonicalRoot: URL) throws {
+        let baseComponents = canonicalRoot.pathComponents
         let candidateComponents = candidate.pathComponents
         guard candidateComponents.count > baseComponents.count,
               Array(candidateComponents.prefix(baseComponents.count)) == baseComponents else {
