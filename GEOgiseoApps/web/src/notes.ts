@@ -54,3 +54,27 @@ export function locationLabel(note: LocationNote): string {
   if (note.locations.length > 0) return `마커 ${note.locations.length}개`;
   return '위치 없음';
 }
+
+/** 전체 목록을 읽는 동안 성공한 쓰기·삭제를 느리게 도착한 결과에 반영한다. */
+export class NoteScan {
+  private changes = new Map<string, LocationNote | null>();
+
+  constructor(private key: (path: string) => string) {}
+
+  record(path: string, note: LocationNote | null) {
+    this.changes.set(this.key(path), note);
+  }
+
+  merge(loaded: LocationNote[], pendingDelete?: string): LocationNote[] {
+    const result = new Map<string, LocationNote>();
+    for (const note of loaded) {
+      if (note.path) result.set(this.key(note.path), note);
+    }
+    for (const [key, note] of this.changes) {
+      if (note) result.set(key, { ...note, path: result.get(key)?.path ?? note.path });
+      else result.delete(key);
+    }
+    if (pendingDelete) result.delete(this.key(pendingDelete));
+    return [...result.values()];
+  }
+}

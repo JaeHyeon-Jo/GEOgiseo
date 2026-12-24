@@ -22,8 +22,9 @@ import type { PlacesFile } from './places.js';
 
 export interface Vault extends PlacesFile {
   name: string;
-  readAll(): Promise<LocationNote[]>;
-  write(note: LocationNote): Promise<void>;
+  connect(): Promise<void>;
+  readAll(force: boolean): Promise<{ notes: LocationNote[]; skipped: number }>;
+  write(note: LocationNote, create: boolean): Promise<string>;
   delete(path: string): Promise<void>;
 }
 
@@ -32,7 +33,9 @@ type NoteWrite = { bookmark: string; path: string; content: string };
 
 interface VaultAccessPlugin {
   pickFolder(): Promise<{ bookmark: string; name: string }>;
-  readNotes(options: { bookmark: string }): Promise<{
+  checkFolder(options: { bookmark: string }): Promise<{ bookmark?: string }>;
+  readNotes(options: { bookmark: string; useCache: boolean }): Promise<{
+    skippedNoteCount?: number;
     notes: { path: string; content: string }[];
     bookmark?: string;
   }>;
@@ -60,6 +63,13 @@ function nativeVault(initialBookmark: string, name: string): Vault {
   };
   return {
     name,
+    async connect() {
+      // 폴더 변경에 실패하면 이전 보관함의 재실행 경로를 유지한다.
+      const res = await VaultAccess.checkFolder({ bookmark });
+      bookmark = res.bookmark ?? bookmark;
+      localStorage.setItem(BOOKMARK_KEY, bookmark);
+      localStorage.setItem(NAME_KEY, name);
+    },
     async readPlaces() {
       const res = await VaultAccess.readPlaces({ bookmark });
       remember(res.bookmark);
@@ -69,27 +79,34 @@ function nativeVault(initialBookmark: string, name: string): Vault {
       const res = await VaultAccess.writePlaces({ bookmark, content });
       remember(res.bookmark);
     },
-    async readAll() {
-      const res = await VaultAccess.readNotes({ bookmark });
+    async readAll(force) {
+      const res = await VaultAccess.readNotes({ bookmark, useCache: !force });
       remember(res.bookmark);
       // frontmatter가 깨진 파일(비-GEOgiseo 노트 등)은 건너뛰고 나머지를 반환한다.
-      return res.notes.flatMap((n) => {
+      let skipped = res.skippedNoteCount ?? 0;
+      const notes = res.notes.flatMap((n) => {
         try {
           return [parseNote(n.content, n.path)];
         } catch (e) {
+          skipped++;
           console.warn(`노트 파싱 실패, 건너뜀: ${n.path}`, e);
           return [];
         }
       });
+      return { notes, skipped };
     },
-    async write(note) {
+    async write(note, create) {
       if (!note.path) throw new Error('note.path is required');
-      const res = await VaultAccess.writeNote({
-        bookmark,
-        path: note.path,
-        content: serializeNote(note),
-      });
+      const request = { bookmark, path: note.path, content: serializeNote(note) };
+      // 목록을 읽는 중에도 디스크에서 충돌을 검사하고 실제 생성된 이름을 사용한다.
+      if (create) {
+        const res = await VaultAccess.writeNote({ ...request, keepBoth: true });
+        remember(res.bookmark);
+        return res.filename;
+      }
+      const res = await VaultAccess.writeNote(request);
       remember(res.bookmark);
+      return note.path;
     },
     async delete(path) {
       const res = await VaultAccess.deleteNote({ bookmark, path });
@@ -104,8 +121,13 @@ function webVault(dir: Awaited<ReturnType<typeof pickWebVault>>, name: string): 
     name,
     readPlaces: () => readWebPlaces(dir),
     writePlaces: (content) => writeWebPlaces(dir, content),
-    readAll: () => readWebNotes(dir),
-    write: (note) => writeWebNote(dir, note),
+    async connect() {},
+    readAll: async () => ({ notes: await readWebNotes(dir), skipped: 0 }),
+    async write(note) {
+      if (!note.path) throw new Error('note.path is required');
+      await writeWebNote(dir, note);
+      return note.path;
+    },
     delete: (path) => deleteWebNote(dir, path),
   };
 }
@@ -119,8 +141,6 @@ export function isVaultSupported(): boolean {
 export async function pickVault(): Promise<Vault> {
   if (Capacitor.isNativePlatform()) {
     const { bookmark, name } = await VaultAccess.pickFolder();
-    localStorage.setItem(BOOKMARK_KEY, bookmark);
-    localStorage.setItem(NAME_KEY, name);
     return nativeVault(bookmark, name);
   }
   const dir = await pickWebVault();

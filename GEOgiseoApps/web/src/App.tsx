@@ -14,7 +14,7 @@ import { CompanyFileHistory } from './CompanyFileHistory.js';
 import { CompanyMailHistory } from './CompanyMail.js';
 import { loadCompanyMailHistory } from './company-mail.js';
 import { getCurrentFix, getQuickFix } from './geolocation.js';
-import { noteFilenameByTimePlace, uniquePath } from './notes.js';
+import { NoteScan, noteFilenameByTimePlace, uniquePath } from './notes.js';
 import { isVaultSupported, pickVault, restoreVault, type Vault } from './vault.js';
 import { NativeMap, type NativeMapMarker } from './nativeMap.js';
 import { WatchBridge } from './watchBridge.js';
@@ -24,7 +24,8 @@ import { loadPlaces, cachePlaces, restorePlaces, persistPlaces, type FavoritePla
 // ── Types ─────────────────────────────────────────────────
 type Tab = 'new' | 'map' | 'notes' | 'settings';
 type DocumentView = 'memos' | 'reading' | 'company';
-type Source = { kind: 'none' } | { kind: 'sample' } | { kind: 'folder'; vault: Vault; name: string };
+type FolderSource = { kind: 'folder'; vault: Vault; name: string };
+type Source = { kind: 'none' } | FolderSource;
 type PendingDeletion = { note: LocationNote; source: Source };
 const companyExportSupported = Capacitor.getPlatform() === 'ios';
 
@@ -685,6 +686,9 @@ export default function App() {
   const [placeSearch, setPlaceSearch] = useState('');
   const [placeSearchResults, setPlaceSearchResults] = useState<SearchResult[]>([]);
   const [placeSearching, setPlaceSearching] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [notesIssue, setNotesIssue] = useState('');
+  const currentScan = useRef<NoteScan | null>(null);
   const [notesLoading, setNotesLoading] = useState(false);
   const [captureLocName, setCaptureLocName] = useState('위치 확인 중…');
   const [notesView, setNotesView] = useState<'date' | 'place'>('place');
@@ -822,36 +826,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (placesBusyRef.current) return;
-    const vault = restoreVault();
-    if (!vault) return;
-    setPlacesBusyState(true);
-    setNotesLoading(true);
-    (async () => {
-      try {
-        const loaded = await vault.readAll();
-        setVaultSource(vault);
-        setNotes(loaded);
-        await loadFolderPlaces(vault);
-      } catch (e) {
-        setError(`저장된 폴더를 열지 못했습니다: ${(e as Error).message}`);
-      } finally {
-        setNotesLoading(false);
-        setPlacesBusyState(false);
-      }
-    })();
+    const saved = restoreVault();
+    if (saved) void connectFolder(saved);
   }, []);
 
   function setPlacesBusyState(busy: boolean) {
     placesBusyRef.current = busy;
     setPlacesBusy(busy);
-  }
-
-  function setVaultSource(vault: Vault) {
-    const next: Source = { kind: 'folder', vault, name: vault.name };
-    activeSourceRef.current = next;
-    setSource(next);
-    setNotesLoading(false);
   }
 
   async function loadFolderPlaces(vault: Vault) {
@@ -867,47 +848,74 @@ export default function App() {
     }
   }
 
-  async function openFolder() {
+  async function loadNotes(target: FolderSource, force = false) {
+    const scan = new NoteScan(notePathKey);
+    currentScan.current = scan;
+    setNotesLoading(true);
+    setNotesIssue('');
+    try {
+      const { notes: loaded, skipped } = await target.vault.readAll(force);
+      if (currentScan.current !== scan || activeSourceRef.current !== target) return;
+      const pending = pendingDeletionRef.current;
+      setNotes(scan.merge(loaded, pending?.source === target ? pending.note.path : undefined));
+      if (skipped) setNotesIssue(`${skipped}개 항목을 읽지 못했어요. 새로고침해 주세요.`);
+    } catch (e) {
+      if (currentScan.current !== scan) return;
+      setNotesIssue('메모를 불러오지 못했어요. 새로고침해 주세요.');
+      setError(`메모 읽기 실패: ${(e as Error).message}`);
+    } finally {
+      if (currentScan.current === scan) {
+        currentScan.current = null;
+        setNotesLoading(false);
+      }
+    }
+  }
+
+  async function connectFolder(saved?: Vault) {
     if (placesBusyRef.current) return;
+    setPlacesBusyState(true);
+    setConnecting(true);
+    setError(null);
+    try {
+      const vault = saved ?? await pickVault();
+      await vault.connect();
+      const next: FolderSource = { kind: 'folder', vault, name: vault.name };
+      activeSourceRef.current = next;
+      setSource(next);
+      setConnecting(false);
+      setSelectedPath(null);
+      setNotes([]);
+      // iPhone의 신규 쓰기는 기존 목록 없이도 중복 파일명을 보호한다.
+      void loadNotes(next);
+      await loadFolderPlaces(vault);
+    } catch (e) {
+      if ((e as Error).name === 'AbortError' || (e as { code?: string }).code === 'CANCELLED') return;
+      setError(`폴더를 열지 못했어요. 다시 연결해 주세요. ${(e as Error).message}`);
+    } finally {
+      setConnecting(false);
+      setPlacesBusyState(false);
+    }
+  }
+
+  function openFolder() { void connectFolder(); }
+
+  async function refresh() {
+    if (source.kind !== 'folder' || activeSourceRef.current !== source || placesBusyRef.current || currentScan.current) return;
     setPlacesBusyState(true);
     setError(null);
     try {
-      const vault = await pickVault();
-      const loaded = await vault.readAll();
-      setVaultSource(vault);
-      setNotes(loaded);
-      setSelectedPath(null);
-      await loadFolderPlaces(vault);
-    } catch (e) {
-      if ((e as Error).name === 'AbortError') return;
-      setError((e as Error).message);
+      void loadNotes(source, true);
+      await loadFolderPlaces(source.vault);
     } finally {
       setPlacesBusyState(false);
     }
   }
 
-  async function refresh(includePlaces = false) {
-    if (source.kind !== 'folder' || activeSourceRef.current !== source) return;
-    if (includePlaces && placesBusyRef.current) return;
-    if (includePlaces) { setPlacesBusyState(true); setError(null); }
-    setNotesLoading(true);
-    try {
-      const loaded = await source.vault.readAll();
-      if (activeSourceRef.current !== source) return;
-      const pending = pendingDeletionRef.current;
-      const pendingPath = pending?.source === source ? pending.note.path : undefined;
-      setNotes(pendingPath ? loaded.filter((n) => n.path !== pendingPath) : loaded);
-      if (includePlaces) await loadFolderPlaces(source.vault);
-      return loaded;
-    }
-    catch (e) {
-      if (!includePlaces) throw e;
-      setError(`보관함을 새로고침하지 못했습니다: ${(e as Error).message}`);
-    }
-    finally {
-      if (activeSourceRef.current === source) setNotesLoading(false);
-      if (includePlaces) setPlacesBusyState(false);
-    }
+  function showWrittenNote(target: Source, note: LocationNote) {
+    if (activeSourceRef.current !== target || !note.path) return;
+    const key = notePathKey(note.path);
+    currentScan.current?.record(note.path, note);
+    setNotes(prev => [...prev.filter(item => !item.path || notePathKey(item.path) !== key), note]);
   }
 
   function selectNote(path: string, mode: 'preview' | 'read' = 'preview') {
@@ -983,13 +991,9 @@ export default function App() {
     try {
       if (targetSource.kind === 'folder') await targetSource.vault.delete(path);
       if (activeSourceRef.current !== targetSource) return true;
-      try { await refresh(); } catch (e) {
-        setError(`삭제했지만 보관함 새로고침에 실패했어요. ${(e as Error).message}`);
-      }
-      if (activeSourceRef.current === targetSource) {
-        setNotes((prev) => prev.filter((n) => n.path !== path));
-        setSelectedPath(current => current === path ? null : current);
-      }
+      currentScan.current?.record(path, null);
+      setNotes(prev => prev.filter(n => n.path !== path));
+      setSelectedPath(current => current === path ? null : current);
       return true;
     } catch (e) {
       setError(`삭제 실패: ${(e as Error).message}`);
@@ -1068,14 +1072,18 @@ export default function App() {
     }
   }
 
+  const waitingForFolder = connecting || placesBusy ||
+    (source.kind === 'folder' && !Capacitor.isNativePlatform() && (notesLoading || !!notesIssue));
+
   async function saveDraft(forCompany = false) {
     if (!draft || savingRef.current) return;
     const isNew = tab === 'new';
     if (!draft.body.trim() && isNew) return; // 내용 없으면 저장 안 함
     setError(null);
     setSaveFeedback('');
-    if (forCompany && source.kind !== 'folder') {
-      setError('회사 저장을 하려면 설정에서 내 보관함을 연결해 주세요.');
+    if (placesBusyRef.current || waitingForFolder || activeSourceRef.current !== source) return;
+    if ((forCompany || Capacitor.isNativePlatform()) && source.kind !== 'folder') {
+      setError('저장하려면 내 보관함을 연결해 주세요.');
       return;
     }
     const lat = Number(draft.lat);
@@ -1144,19 +1152,10 @@ export default function App() {
     try {
       let savedPath = path;
       if (source.kind === 'folder' && (!unchanged || !existingId)) {
-        await source.vault.write(note);
-        try {
-          const loaded = await refresh();
-          const key = notePathKey(path);
-          const saved = loaded?.find((item) => item.path === path)
-            ?? loaded?.find((item) => item.path && notePathKey(item.path) === key);
-          savedPath = saved?.path ?? path;
-        } catch (e) {
-          setError(`저장했지만 보관함 새로고침에 실패했어요. ${(e as Error).message}`);
-        }
+        savedPath = await source.vault.write(note, !base);
       }
       const savedNote = { ...note, path: savedPath };
-      setNotes(prev => [...prev.filter(item => item.path !== savedPath), savedNote]);
+      showWrittenNote(source, savedNote);
       if (exportNoteId) await saveCompanyFile(savedNote, exportNoteId);
       if (tab === 'new') {
         setDraft(null);
@@ -1193,7 +1192,7 @@ export default function App() {
 
       const paths = new Set(existingPaths);
       const savedIds: string[] = [];
-      let wrote = false;
+
       for (const it of pending) {
         const text = (it.text ?? '').trim();
         if (!text) { savedIds.push(it.id); continue; } // 빈 메모는 버림
@@ -1220,9 +1219,10 @@ export default function App() {
           body: text,
         };
         try {
-          await source.vault.write(note);
+          const actualPath = await source.vault.write(note, true);
+          paths.add(notePathKey(actualPath));
+          showWrittenNote(source, { ...note, path: actualPath });
           savedIds.push(it.id);
-          wrote = true;
         } catch (e) {
           // 저장 실패 → ack하지 않고 다음 기회에 재시도 (누락 방지). 원인은 화면에 알린다.
           setError(`워치 메모 저장 실패: ${(e as Error).message}`);
@@ -1230,7 +1230,6 @@ export default function App() {
         }
       }
       if (savedIds.length) await WatchBridge.ackPending({ ids: savedIds });
-      if (wrote) await refresh();
     } catch (e) {
       // 큐는 유지되므로 다음 기회에 재시도
       setError(`워치 메모 불러오기 실패: ${(e as Error).message}`);
@@ -1631,7 +1630,7 @@ export default function App() {
     <EditorActionButton
       className="fse-save fse-company-save"
       keyboardOpen={keyboardH > 0}
-      disabled={saving || (tab === 'new' && !draft?.body.trim())}
+      disabled={saving || waitingForFolder || (tab === 'new' && !draft?.body.trim())}
       onAction={() => void saveDraft(true)}
     >회사 저장</EditorActionButton>
   );
@@ -1786,7 +1785,16 @@ export default function App() {
                 : undefined
           }
         >
-          {companySaveButton && <div className="fse-header compose-header">{companySaveButton}</div>}
+          {companySaveButton && (
+            <div className="fse-header compose-header">
+              {waitingForFolder ? (
+                <span className="muted small" role="status">{connecting ? '보관함 연결 중…' : '즐겨찾기 불러오는 중…'}</span>
+              ) : source.kind !== 'folder' && (
+                <button className="vault-btn" onClick={openFolder}>폴더 연결</button>
+              )}
+              {companySaveButton}
+            </div>
+          )}
           <textarea
             ref={newNoteInputRef}
             className="fse-body fse-body-full"
@@ -1821,7 +1829,7 @@ export default function App() {
             <EditorActionButton
               className="compose-btn compose-save"
               keyboardOpen={keyboardH > 0}
-              disabled={!draft.body.trim() || saving}
+              disabled={!draft.body.trim() || saving || waitingForFolder}
               onAction={() => void saveDraft()}
             >저장</EditorActionButton>
           </div>
@@ -1904,7 +1912,8 @@ export default function App() {
               if (event.target === event.currentTarget) setOpenMemoActions(null);
             }}>
               {notesLoading && <p className="muted" role="status">메모를 불러오는 중…</p>}
-              {!notesLoading && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
+              {notesIssue && <p className="muted" role="status">{notesIssue}</p>}
+              {!notesLoading && !notesIssue && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
               {searchResults
                 ? searchResults.map(renderSelectableMemo)
                 : sortedNoteGroups.map((group, index) => (
@@ -1928,15 +1937,19 @@ export default function App() {
           <div className="settings-body">
             <div className="settings-section">
               <div className="settings-label">보관함</div>
-              {source.kind === 'folder' ? (
+              {connecting ? (
+                <div className="vault-row vault-row-empty" role="status">보관함 연결 중…</div>
+              ) : source.kind === 'folder' ? (
                 <div className="vault-row">
                   <span className="vault-icon">📁</span>
                   <div className="vault-info">
                     <span className="vault-name">{source.name}</span>
-                    <span className="vault-count">{notes.length}개 노트</span>
+                    <span className="vault-count" role="status">
+                      {notesLoading ? '메모 불러오는 중…' : notesIssue || `${notes.length}개 노트`}
+                    </span>
                   </div>
                   <div className="vault-actions">
-                    <button className="vault-btn" disabled={placesBusy} onClick={() => refresh(true)} title="새로고침">↻</button>
+                    <button className="vault-btn" disabled={placesBusy || notesLoading} onClick={() => refresh()} title="새로고침">↻</button>
                     {isVaultSupported() && <button className="vault-btn" disabled={placesBusy} onClick={openFolder}>변경</button>}
                   </div>
                 </div>
@@ -1954,7 +1967,8 @@ export default function App() {
             <div className="settings-section">
               <div className="settings-label">즐겨찾기 장소</div>
               <p className="muted small" style={{ margin: '0 0 8px' }}>
-                {placesBusy ? '즐겨찾기를 저장하거나 불러오는 중…'
+                {connecting ? '보관함에 연결하면 즐겨찾기를 확인해요.'
+                  : placesBusy ? '즐겨찾기를 저장하거나 불러오는 중…'
                   : source.kind === 'folder'
                     ? placesReady
                       ? '연결한 폴더에 저장됩니다. 재설치 후 같은 폴더를 연결하면 복원됩니다.'
@@ -2039,7 +2053,7 @@ export default function App() {
               <EditorActionButton
                 className="fse-save"
                 keyboardOpen={keyboardH > 0}
-                disabled={saving}
+                disabled={saving || waitingForFolder}
                 onAction={readingMemo ? () => setExistingMode('edit') : () => void saveDraft()}
               >{readingMemo ? '편집' : '저장'}</EditorActionButton>
               {companySaveButton}
