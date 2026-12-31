@@ -46,6 +46,7 @@ interface VaultAccessPlugin {
   exportNote(file: { filename: string; content: string }): Promise<{ filename: string }>;
   deleteNote(options: { bookmark: string; path: string }): Promise<{ bookmark?: string }>;
   readPlaces(options: { bookmark: string }): Promise<{ content: string | null; bookmark?: string }>;
+  readDPlusDay(options: { bookmark: string }): Promise<{ content: string; bookmark?: string }>;
   writePlaces(options: { bookmark: string; content: string }): Promise<{ bookmark?: string }>;
 }
 

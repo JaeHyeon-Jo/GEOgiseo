@@ -4,6 +4,7 @@ import { taskStatuses, type TaskCard } from '@geogiseo/core';
 import { loadTasks, pickTaskFolder, restoreTaskFolder, saveTask, type TaskFile, type TaskFolder } from './task-folder.js';
 import { pendingReminder, reminders, syncTasks, type ReminderList, type Conflict, type Resolution } from './task-reminders.js';
 import { isVaultSupported } from './vault.js';
+import { DPlusDayToday } from './DPlusDayToday.js';
 
 const ios = Capacitor.getPlatform() === 'ios';
 const filters = ['진행 중', '오늘', '완료', '파일'] as const;
@@ -229,6 +230,7 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
         {isVaultSupported() ? <button className="primary" disabled={!!busy} onClick={pick}>할 일 폴더 연결</button>
           : <p>iPhone 앱이나 데스크톱 Chrome에서 폴더를 연결해 주세요.</p>}
       </div>{feedback}
+      <DPlusDayToday today={today} active />
     </div> : <>
       <div className="task-tools">
         <button className="link" disabled={!!busy} onClick={pick} aria-label="할 일 폴더 변경">{folder.name} ⌄</button>
@@ -309,6 +311,7 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
             </button>
           </article>;
         })}
+        <DPlusDayToday today={today} active={filter === '오늘'} />
       </div>
     </>}
   </section>;

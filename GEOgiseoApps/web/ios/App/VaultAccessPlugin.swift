@@ -20,6 +20,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
         CAPPluginMethod(name: "replaceWeekly", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "deleteNote", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readPlaces", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readDPlusDay", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writePlaces", returnType: CAPPluginReturnPromise)
     ]
 
@@ -29,6 +30,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     // iCloud 본문 다운로드가 저장·즐겨찾기·폴더 확인을 가로막지 않게 한다.
     private let taskQueue = DispatchQueue(label: "app.geogiseo.task-files", qos: .utility)
     private let scanQueue = DispatchQueue(label: "app.geogiseo.vault-scan", qos: .utility)
+    private let activityQueue = DispatchQueue(label: "app.geogiseo.activities", qos: .utility)
     private let maximumNoteSize = 5 * 1024 * 1024
     private let maximumPlacesSize = 1024 * 1024
     private let placesFilename = "geogiseo-places.json"
@@ -434,6 +436,36 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
                 call.resolve(result)
             } catch {
                 call.reject("삭제 실패: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    @objc func readDPlusDay(_ call: CAPPluginCall) {
+        guard let bookmark = call.getString("bookmark") else { call.reject("폴더를 다시 선택해 주세요."); return }
+        activityQueue.async {
+            do {
+                let (folderURL, refreshed) = try self.resolveBookmark(bookmark)
+                let didAccess = folderURL.startAccessingSecurityScopedResource()
+                defer { if didAccess { folderURL.stopAccessingSecurityScopedResource() } }
+                let file = folderURL.appendingPathComponent("DPlusDay.sync.json", isDirectory: false)
+                var result: [String: Any] = [:]
+                var coordinationError: NSError?
+                var readError: Error?
+                NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &coordinationError) { url in
+                    do {
+                        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                        guard values.isRegularFile == true, values.isSymbolicLink != true,
+                              let size = values.fileSize, size <= self.maximumNoteSize else {
+                            throw self.vaultError(code: 2, description: "5MB 이하의 D+Day 파일을 선택해 주세요.")
+                        }
+                        result["content"] = try String(contentsOf: url, encoding: .utf8)
+                    } catch { readError = error }
+                }
+                if let error = coordinationError ?? readError { throw error }
+                if let refreshed { result["bookmark"] = refreshed }
+                call.resolve(result)
+            } catch {
+                call.reject("D+Day 동기화 파일을 읽지 못했어요. D+Day 설정에서 사용하는 Drive 폴더를 확인해 주세요.")
             }
         }
     }
