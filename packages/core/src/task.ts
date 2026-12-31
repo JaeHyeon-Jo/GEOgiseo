@@ -54,7 +54,7 @@ function split(content: string) {
 }
 
 export function checkReminder(value: ReminderFields): ReminderFields {
-  if (!value || typeof value.title !== 'string' || !value.title.trim() || /[\r\n]/.test(value.title)
+  if (!value || typeof value.title !== 'string' || !value.title.trim()
     || typeof value.due !== 'string' || !validTaskDate(value.due) || typeof value.completed !== 'boolean') {
     throw new Error('미리 알림의 제목이나 기한을 확인해 주세요.');
   }
@@ -76,9 +76,9 @@ function checkBaseline(value: NonNullable<TaskCard['synced']>) {
 /** 상태가 없는 일반 문서는 사용자가 명시적으로 저장하기 전까지 후보로만 다룬다. */
 export function readTask(path: string, content: string): { card: TaskCard; candidate: boolean; fileOnly: boolean } {
   const { fields, body } = split(content);
-  function field(key: string) {
+  function field(key: string, multiline = false) {
     const value = fields[key] ?? '';
-    if (typeof value !== 'string' || /[\r\n]/.test(value)) throw new Error(key + ' 속성을 확인해 주세요.');
+    if (typeof value !== 'string' || (!multiline && /[\r\n]/.test(value))) throw new Error(key + ' 속성을 확인해 주세요.');
     return value;
   }
   const candidate = !Object.prototype.hasOwnProperty.call(fields, '상태');
@@ -90,7 +90,8 @@ export function readTask(path: string, content: string): { card: TaskCard; candi
     || (id && !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
     || (sync && (!id || candidate))) throw new Error('카드 속성을 확인해 주세요.');
   const fallback = path.split('/').pop()!.replace(/\.md$/i, '').normalize('NFC');
-  const title = field('title').trim() || fallback.replace(/ \d{4}-\d{6}-\d{3}$/, '') || fallback;
+  const storedTitle = field('title', true);
+  const title = storedTitle.trim() ? storedTitle : fallback.replace(/ \d{4}-\d{6}-\d{3}$/, '') || fallback;
   const url = field('reminder_url');
   if (!validReminderURL(url)) throw new Error('reminder_url 속성을 확인해 주세요.');
   // 반복 활동 및 회사 내보내기 메모는 개인 일반 미리 알림으로 발행하지 않는다.
@@ -104,8 +105,8 @@ export function readTask(path: string, content: string): { card: TaskCard; candi
 export function writeTask(original: string, card: TaskCard): string {
   const { bom, lines, fields, body } = split(original);
   const nl = original.includes('\r\n') ? '\r\n' : '\n';
-  const title = card.title.trim();
-  if (!title || !card.id) throw new Error('제목과 작업 ID가 필요해요.');
+  const title = card.title;
+  if (!title.trim() || !card.id) throw new Error('제목과 작업 ID가 필요해요.');
   const changes: Record<string, string> = {
     상태: card.status, title, task_id: card.id, 기한: card.due, 상대: card.person.trim(),
     reminder_url: card.url.trim(), reminder_sync: card.synced ? JSON.stringify(checkBaseline(card.synced)) : '',
@@ -123,7 +124,11 @@ export function writeTask(original: string, card: TaskCard): string {
     // 따옴표 안의 #은 제목의 일부일 수 있다.
     const scalar = existing?.slice(existing.indexOf(':') + 1).trim() ?? '';
     const suffix = scalar.match(/^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^"'].*?)?([ \t]+#.*)$/)?.[1] ?? '';
-    const next = value ? yaml.dump({ [key]: value }, { schema: yaml.JSON_SCHEMA, lineWidth: -1 }).trimEnd() + suffix + nl
+    // 제목의 줄바꿈은 머리말 한 줄 안에 이스케이프하여 다른 속성을 건드리지 않고 수정할 수 있게 한다.
+    const scalarLine = key === 'title' && /[\r\n]/.test(value)
+      ? 'title: ' + JSON.stringify(value)
+      : yaml.dump({ [key]: value }, { schema: yaml.JSON_SCHEMA, lineWidth: -1 }).trimEnd();
+    const next = value ? scalarLine + suffix + nl
       : suffix ? suffix.trimStart() + nl : '';
     header = existing ? header.replace(pattern, () => next) : header + next;
   }

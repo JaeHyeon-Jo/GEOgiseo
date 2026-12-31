@@ -10,7 +10,7 @@ export async function exportMemoToFiles({ filename, content }: CompanyMarkdownFi
   return /\.md$/i.test(savedName) ? savedName : filename;
 }
 
-export function cardFilename(title: string, savedAt: Date): string {
+export function cardFilename(title: string, savedAt: Date, keepBoth = false): string {
   let stem = title.normalize('NFC')
     .replace(/[\\/:*?"<>|#^\[\]\p{Cc}]/gu, ' ')
     .replace(/\s+/g, ' ')
@@ -24,13 +24,15 @@ export function cardFilename(title: string, savedAt: Date): string {
   const milliseconds = String(savedAt.getMilliseconds()).padStart(3, '0');
   const suffix = ` ${date}-${time}-${milliseconds}.md`;
 
-  // 접미사를 포함해 UTF-8 255바이트를 넘지 않도록 문자 단위로 자른다.
+  // 자동 이름 변경의 최대 접미사는 -1000이다. 할 일 폴더의 한글 파일명이
+  // 파일 제공자에서 NFD로 바뀌어도 접미사를 포함해 255바이트 안에 들어간다.
   const encoder = new TextEncoder();
+  const limit = keepBoth ? 250 : 255;
   let byteLength = suffix.length;
   let name = '';
   for (const character of stem) {
-    byteLength += encoder.encode(character).length;
-    if (byteLength > 255) break;
+    byteLength += encoder.encode(keepBoth ? character.normalize('NFD') : character).length;
+    if (byteLength > limit) break;
     name += character;
   }
   return name.replace(/[. ]+$/, '') + suffix;

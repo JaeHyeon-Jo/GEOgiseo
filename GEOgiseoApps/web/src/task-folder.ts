@@ -45,7 +45,7 @@ export async function saveTask(folder: TaskFolder, card: TaskCard, base?: TaskFi
   const content = writeTask(base?.content ?? '', { ...card, id: card.id || taskId() });
   if (new Blob([content]).size > 5 * 1024 * 1024) throw new Error('파일은 5MB까지 저장할 수 있어요.');
   if (base && base.content !== content) await folder.replace(base.path, base.content, content);
-  const path = base?.path ?? await folder.create(cardFilename(card.title, new Date()), content);
+  const path = base?.path ?? await folder.create(cardFilename(card.title, new Date(), true), content);
   return { path, content, ...readTask(path, content) };
 }
 

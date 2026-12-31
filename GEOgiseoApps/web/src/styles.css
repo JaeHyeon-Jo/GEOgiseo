@@ -2171,7 +2171,10 @@ button.reader-star { flex: none; padding: 4px; min-width: 40px; min-height: 40px
   flex: 1; min-width: 0; padding: 14px 14px 14px 0; text-align: left; overflow-wrap: anywhere; color: var(--ink);
 }
 .task-card .task-detail:first-child { padding-left: 16px; }
-.task-detail b { font-size: 17px; font-weight: 600; }
+.task-detail b {
+  font-size: 17px; font-weight: 600; white-space: pre-line;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
 .task-detail small { display: flex; gap: 5px 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted-strong); margin-top: 6px; }
 .task-state { color: var(--accent-hover); font-weight: 550; }
 .task-due { color: #bb3830; }
@@ -2192,6 +2195,7 @@ button.reader-star { flex: none; padding: 4px; min-width: 40px; min-height: 40px
 .task-edit input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--accent); }
 .task-edit .task-title { font-size: 21px; font-weight: 600; padding-block: 14px; }
 .task-edit textarea { border-top: 1px solid var(--divider); resize: vertical; line-height: 1.55; }
+.task-edit textarea.task-title { border-top: 0; }
 .task-edit :is(input, textarea, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 @media (max-width: 360px) {
   .task-filters button { font-size: 13px; }
