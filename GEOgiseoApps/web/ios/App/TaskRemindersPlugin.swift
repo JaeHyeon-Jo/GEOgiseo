@@ -3,7 +3,7 @@ import EventKit
 import Foundation
 import UIKit
 
-/// Only the explicitly paired calendar is read. Keep URLs on reminders created outside the app.
+/// Only the explicitly paired calendar is read.
 @objc(TaskRemindersPlugin)
 public class TaskRemindersPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "TaskRemindersPlugin"
@@ -16,6 +16,7 @@ public class TaskRemindersPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private lazy var store = EKEventStore()
     private let prefix = "geogiseo://task/"
+    private let notePrefix = "거기서 작업 ID: "
     private var busy = false
 
     override public func load() {
@@ -101,10 +102,34 @@ public class TaskRemindersPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    private func legacyId(_ item: EKReminder) -> String? {
+        guard let url = item.url?.absoluteString, url.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(url.dropFirst(prefix.count)))?.uuidString.lowercased()
+    }
+
+    private func noteMarkers(_ item: EKReminder) -> [String] {
+        (item.notes ?? "").components(separatedBy: .newlines).filter { $0.hasPrefix(notePrefix) }
+    }
+
     private func taskID(_ item: EKReminder) -> String? {
-        guard let url = item.url?.absoluteString, url.hasPrefix(prefix),
-              let uuid = UUID(uuidString: String(url.dropFirst(prefix.count))) else { return nil }
-        return uuid.uuidString.lowercased()
+        let markers = noteMarkers(item)
+        if markers.isEmpty { return legacyId(item) }
+        guard markers.count == 1, let marker = markers.first,
+              let uuid = UUID(uuidString: String(marker.dropFirst(notePrefix.count))) else { return nil }
+        let id = uuid.uuidString.lowercased()
+        if let legacy = legacyId(item), legacy != id { return nil }
+        return id
+    }
+
+    private func userURL(_ item: EKReminder) -> String {
+        legacyId(item) == nil ? (item.url?.absoluteString ?? "") : ""
+    }
+
+    private func appendMarker(_ id: String, to item: EKReminder) {
+        guard noteMarkers(item).isEmpty else { return }
+        let notes = item.notes ?? ""
+        let separator = notes.isEmpty || notes.last?.isNewline == true ? "" : "\n"
+        item.notes = notes + separator + notePrefix + id
     }
 
     private func dateString(_ item: EKReminder) -> String? {
@@ -122,10 +147,11 @@ public class TaskRemindersPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func snapshot(_ item: EKReminder) -> [String: Any] {
-        let invalidMarker = item.url?.scheme?.lowercased() == "geogiseo" && taskID(item) == nil
+        let invalidMarker = (!noteMarkers(item).isEmpty && taskID(item) == nil) ||
+            (item.url?.scheme?.lowercased() == "geogiseo" && legacyId(item) == nil)
         return ["id": taskID(item) ?? "", "itemId": item.calendarItemIdentifier,
                 "externalId": item.calendarItemExternalIdentifier ?? "", "title": item.title ?? "",
-                "due": dateString(item) ?? "", "completed": item.isCompleted,
+                "due": dateString(item) ?? "", "completed": item.isCompleted, "url": userURL(item),
                 "unsupported": item.hasRecurrenceRules || dateString(item) == nil || invalidMarker]
     }
 
@@ -139,9 +165,17 @@ public class TaskRemindersPlugin: CAPPlugin, CAPBridgedPlugin {
         guard let id = call.getString("id"), UUID(uuidString: id)?.uuidString.lowercased() == id,
               let value = call.getObject("value"), let title = value["title"] as? String, !title.isEmpty,
               let due = value["due"] as? String, due.isEmpty || dateParts(due) != nil,
-              let completed = value["completed"] as? Bool else {
+              let completed = value["completed"] as? Bool, let url = value["url"] as? String else {
             call.reject("카드 제목이나 기한을 확인해 주세요.")
             return
+        }
+        let link = url.isEmpty ? nil : URL(string: url)
+        if !url.isEmpty {
+            guard let link, let scheme = link.scheme?.lowercased(), scheme != "geogiseo", scheme != "dplusday",
+                  link.absoluteString == url else {
+                call.reject("미리 알림 URL을 확인해 주세요.")
+                return
+            }
         }
 
         // Fetch again before each write. Never recreate a missing linked reminder.
@@ -162,6 +196,7 @@ public class TaskRemindersPlugin: CAPPlugin, CAPBridgedPlugin {
                       (snapshot(found)["unsupported"] as? Bool) == false,
                       !found.hasRecurrenceRules, found.title == (expected["title"] as? String),
                       dateString(found) == (expected["due"] as? String),
+                      userURL(found) == (expected["url"] as? String),
                       found.isCompleted == (expected["completed"] as? Bool) else {
                     call.reject("미리 알림이 변경됐어요. 다시 동기화해 주세요.")
                     return
@@ -175,9 +210,13 @@ public class TaskRemindersPlugin: CAPPlugin, CAPBridgedPlugin {
                 guard matches.isEmpty else { call.reject("이미 연결된 항목이 있어요. 다시 동기화해 주세요."); return }
                 reminder = EKReminder(eventStore: store)
                 reminder.calendar = list
-                reminder.url = URL(string: prefix + id)
+                appendMarker(id, to: reminder)
             }
             reminder.title = title
+            if userURL(reminder) != url {
+                if legacyId(reminder) != nil { appendMarker(id, to: reminder) }
+                reminder.url = link
+            }
             if dateString(reminder) != due {
                 let parts = dateParts(due)
                 reminder.startDateComponents = parts

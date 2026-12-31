@@ -18,7 +18,7 @@ export interface ReminderPair {
 }
 
 export interface RemoteItem extends ReminderFields {
-  id: string; // 거기서가 생성한 항목의 URL 표식. Siri 등에서 시작한 항목은 빈 문자열.
+  id: string; // 거기서가 생성한 항목의 연결 표식. Siri 등에서 시작한 항목은 빈 문자열.
   itemId: string;
   externalId: string;
   unsupported?: boolean;
@@ -35,15 +35,15 @@ export const reminders = registerPlugin<ReminderBridge & {
 }>('TaskReminders');
 
 function localFields(card: TaskCard): ReminderFields {
-  return { title: card.title, due: card.due, completed: card.status === '완료' };
+  return { title: card.title, due: card.due, completed: card.status === '완료', url: card.url };
 }
 
-function same(a: ReminderFields, b: ReminderFields) {
-  return a.title === b.title && a.due === b.due && a.completed === b.completed;
+function same(a: ReminderFields, b: NonNullable<TaskCard['synced']>) {
+  return a.title === b.title && a.due === b.due && a.completed === b.completed && a.url === b.url;
 }
 
 export function pendingReminder(card: TaskCard) {
-  return card.synced && !same(localFields(card), card.synced);
+  return card.synced && !same(localFields(card), { ...card.synced, url: card.synced.url ?? '' });
 }
 
 export interface Conflict {
@@ -66,16 +66,19 @@ export function mergeReminder(card: TaskCard, remote?: ReminderFields, prefer?: 
   }
   const other = checkReminder(remote);
   if (!base) {
-    if (!same(local, other)) throw new Error('같은 ID의 미리 알림이 있어요. 제목·기한·완료 여부를 확인해 주세요.');
+    if (!same(local, other)) throw new Error('같은 ID의 미리 알림이 있어요. 제목·기한·완료 여부·링크를 확인해 주세요.');
     return local;
   }
   const merge = <K extends keyof ReminderFields>(key: K): ReminderFields[K] => {
-    if (local[key] === base[key]) return other[key];
-    if (other[key] === base[key] || local[key] === other[key]) return local[key];
+    // 이전 버전은 링크를 동기화하지 않았으므로 첫 실행에는 양쪽의 빈 값을 미입력으로 본다.
+    const previous = key === 'url' && base.url === undefined ? '' : base[key];
+    if (local[key] === previous) return other[key];
+    if (other[key] === previous || local[key] === other[key]) return local[key];
     if (prefer) return prefer === 'file' ? local[key] : other[key];
-    throw new ConflictError((key === 'title' ? '제목' : '기한') + '이 양쪽에서 바뀌었어요.');
+    const label = { title: '제목', due: '기한', completed: '완료 여부', url: '링크' }[key];
+    throw new ConflictError(label + ' 변경이 양쪽에서 달라요.');
   };
-  return { title: merge('title'), due: merge('due'), completed: merge('completed') };
+  return { title: merge('title'), due: merge('due'), completed: merge('completed'), url: merge('url') };
 }
 
 function reference(list: ReminderList, item: RemoteItem): ReminderRef {
@@ -156,7 +159,7 @@ export async function syncTasks(folder: TaskFolder, files: TaskFile[], resolutio
       const choice = resolution && resolution.path === file.path && resolution.content === file.content &&
         remote && resolution.remote.itemId === remote.itemId && same(remote, resolution.remote) ? resolution.prefer : undefined;
       const value = mergeReminder(card, remote, choice);
-      // 옵시디언에서 만든 파일에도 ID를 먼저 저장한다. 재시도 시 같은 URL 표식을 찾는다.
+      // 옵시디언에서 만든 파일에도 ID를 먼저 저장한다. 재시도 시 같은 연결 표식을 찾는다.
       if (!card.id) {
         updated[index] = await saveTask(folder, card, file);
         card = updated[index].card;
@@ -169,7 +172,7 @@ export async function syncTasks(folder: TaskFolder, files: TaskFile[], resolutio
       if (!card.synced || !same(value, card.synced) || !same(value, localFields(card)) ||
           card.synced.ref?.itemId !== ref.itemId || card.synced.ref?.externalId !== ref.externalId) {
         updated[index] = await saveTask(folder, {
-          ...card, title: value.title, due: value.due, status, synced: { ...value, ref },
+          ...card, title: value.title, due: value.due, status, url: value.url, synced: { ...value, ref },
         }, updated[index]);
       }
       known[card.id] = ref;
@@ -191,7 +194,7 @@ export async function syncTasks(folder: TaskFolder, files: TaskFile[], resolutio
       const value = checkReminder(item);
       const file = await saveTask(folder, {
         id: '', title: value.title, status: value.completed ? '완료' : '새로 들어옴',
-        due: value.due, person: '', body: '', synced: { ...value, ref },
+        due: value.due, person: '', body: '', url: value.url, synced: { ...value, ref },
       });
       known[file.card.id] = ref;
       updated.push(file);
