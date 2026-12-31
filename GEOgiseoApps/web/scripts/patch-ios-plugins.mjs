@@ -9,7 +9,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const CONFIG = resolve(__dirname, '../ios/App/App/capacitor.config.json');
 
 // 로컬(비-npm) Swift 플러그인 클래스명 — @objc(...) 이름과 일치해야 한다.
-const LOCAL_PLUGINS = ['VaultAccessPlugin', 'NativeMapPlugin', 'WatchBridgePlugin'];
+const LOCAL_PLUGINS = ['VaultAccessPlugin', 'TaskRemindersPlugin', 'NativeMapPlugin', 'WatchBridgePlugin'];
 
 const cfg = JSON.parse(readFileSync(CONFIG, 'utf-8'));
 const list = Array.isArray(cfg.packageClassList) ? cfg.packageClassList : [];

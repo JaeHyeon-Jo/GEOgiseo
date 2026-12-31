@@ -2,6 +2,8 @@
 
 위치에 묶인 노트를 마크다운으로 저장하는 로컬 우선 앱. iPhone·Apple Watch·웹과 로컬 Vault용 MCP 서버를 포함한다.
 
+[할 일 폴더 사용법과 파일 규칙](docs/TASKS.md) · Markdown 파일 한 개를 카드로 관리하고 iPhone에서 개인 미리 알림 목록 한 개와 양방향 동기화한다.
+
 ## 개발 환경
 
 - 서버 작업 폴더: `/home/isidol11/projects/geogiseo-ios`

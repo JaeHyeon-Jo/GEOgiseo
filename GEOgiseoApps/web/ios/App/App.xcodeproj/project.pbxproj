@@ -23,6 +23,7 @@
 		C4BCEBFD306B85260053F1A9 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C4BCEBFC306B85260053F1A9 /* SwiftUI.framework */; };
 		C4BCEC08306B85270053F1A9 /* GeoWatchComplicationExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C4BCEBF9306B85260053F1A9 /* GeoWatchComplicationExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C4CD82AB3016D3BB00B6E761 /* VaultAccessPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4CD82AA3016D3BB00B6E761 /* VaultAccessPlugin.swift */; };
+		71D3D29DE5FC427F875C0A11 /* TaskRemindersPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71D3D29DE5FC427F875C0A12 /* TaskRemindersPlugin.swift */; };
 		C4FE215C301821AF00E9DECA /* NativeMapPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4FE215B301821AE00E9DECA /* NativeMapPlugin.swift */; };
 /* End PBXBuildFile section */
 
@@ -106,6 +107,7 @@
 		C4BCEBFA306B85260053F1A9 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		C4BCEBFC306B85260053F1A9 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		C4CD82AA3016D3BB00B6E761 /* VaultAccessPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultAccessPlugin.swift; sourceTree = "<group>"; };
+		71D3D29DE5FC427F875C0A12 /* TaskRemindersPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskRemindersPlugin.swift; sourceTree = "<group>"; };
 		C4F6FB62307BBE4D00C27EC6 /* GeoWatch-Watch-App-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "GeoWatch-Watch-App-Info.plist"; sourceTree = "<group>"; };
 		C4FE215B301821AE00E9DECA /* NativeMapPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMapPlugin.swift; sourceTree = "<group>"; };
 		FC68EB0AF532CFC21C3344DD /* Pods-App.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.debug.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig"; sourceTree = "<group>"; };
@@ -185,6 +187,7 @@
 			children = (
 				C4F6FB62307BBE4D00C27EC6 /* GeoWatch-Watch-App-Info.plist */,
 				C4CD82AA3016D3BB00B6E761 /* VaultAccessPlugin.swift */,
+				71D3D29DE5FC427F875C0A12 /* TaskRemindersPlugin.swift */,
 				504EC3061FED79650016851F /* App */,
 				C4A87B2A301EDC2600BA8C6B /* GeoWatch Watch App */,
 				C4A87B38301EDC2700BA8C6B /* GeoWatch Watch AppTests */,
@@ -489,6 +492,7 @@
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				C4CD82AB3016D3BB00B6E761 /* VaultAccessPlugin.swift in Sources */,
+				71D3D29DE5FC427F875C0A11 /* TaskRemindersPlugin.swift in Sources */,
 				C4FE215C301821AF00E9DECA /* NativeMapPlugin.swift in Sources */,
 				C4A87B1D301EDB8C00BA8C6B /* WatchSessionManager.swift in Sources */,
 				C4A87B1E301EDB8C00BA8C6B /* WatchBridgePlugin.swift in Sources */,

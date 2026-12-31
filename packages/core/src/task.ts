@@ -1,0 +1,125 @@
+import yaml from 'js-yaml';
+
+export const taskStatuses = ['새로 들어옴', '오늘', '나중에', '답 기다림', '완료'] as const;
+export type TaskStatus = typeof taskStatuses[number];
+
+export interface ReminderFields {
+  title: string;
+  due: string;
+  completed: boolean;
+}
+
+export interface ReminderRef {
+  listId: string;
+  itemId: string;
+  externalId: string;
+}
+
+export interface TaskCard {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  due: string;
+  person: string;
+  body: string;
+  synced?: ReminderFields & { ref?: ReminderRef };
+}
+
+export function validTaskDate(value: string): boolean {
+  if (!value) return true;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
+  const date = new Date(value + 'T00:00:00Z');
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function split(content: string) {
+  const bom = content.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const raw = content.slice(bom.length);
+  if (!/^---[ \t]*(?:\r?\n|$)/.test(raw)) return { bom, lines: '', fields: {} as Record<string, unknown>, body: raw };
+  const header = raw.match(/^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m);
+  if (header?.index !== 0) throw new Error('닫히지 않은 머리말이에요.');
+  const lines = header[1]!;
+  const fields = yaml.load(lines, { schema: yaml.JSON_SCHEMA }) ?? {};
+  if (typeof fields !== 'object' || Array.isArray(fields)) throw new Error('카드 속성을 읽을 수 없어요.');
+  return { bom, lines, fields: fields as Record<string, unknown>, body: raw.slice(header[0].length) };
+}
+
+export function checkReminder(value: ReminderFields): ReminderFields {
+  if (!value || typeof value.title !== 'string' || !value.title.trim() || /[\r\n]/.test(value.title)
+    || typeof value.due !== 'string' || !validTaskDate(value.due) || typeof value.completed !== 'boolean') {
+    throw new Error('미리 알림의 제목이나 기한을 확인해 주세요.');
+  }
+  return { title: value.title, due: value.due, completed: value.completed };
+}
+
+function checkBaseline(value: NonNullable<TaskCard['synced']>) {
+  const fields = checkReminder(value);
+  if (value.ref === undefined) return fields;
+  const ref = value.ref;
+  if (!ref || typeof ref.listId !== 'string' || !ref.listId || typeof ref.itemId !== 'string' ||
+    !ref.itemId || typeof ref.externalId !== 'string') throw new Error('미리 알림 연결 정보를 확인해 주세요.');
+  return { ...fields, ref: { listId: ref.listId, itemId: ref.itemId, externalId: ref.externalId } };
+}
+
+/** 상태가 없는 일반 문서는 사용자가 명시적으로 저장하기 전까지 후보로만 다룬다. */
+export function readTask(path: string, content: string): { card: TaskCard; candidate: boolean; fileOnly: boolean } {
+  const { fields, body } = split(content);
+  function field(key: string) {
+    const value = fields[key] ?? '';
+    if (typeof value !== 'string' || /[\r\n]/.test(value)) throw new Error(key + ' 속성을 확인해 주세요.');
+    return value;
+  }
+  const candidate = !Object.prototype.hasOwnProperty.call(fields, '상태');
+  const status = (candidate ? '새로 들어옴' : field('상태')) as TaskStatus;
+  const due = field('기한');
+  const id = field('task_id');
+  const sync = field('reminder_sync');
+  if (!taskStatuses.includes(status) || !validTaskDate(due)
+    || (id && !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
+    || (sync && (!id || candidate))) throw new Error('카드 속성을 확인해 주세요.');
+  const fallback = path.split('/').pop()!.replace(/\.md$/i, '').normalize('NFC');
+  const title = field('title').trim() || fallback.replace(/ \d{4}-\d{6}-\d{3}$/, '') || fallback;
+  // 반복 활동 및 회사 내보내기 메모는 개인 일반 미리 알림으로 발행하지 않는다.
+  const fileOnly = !!fields.geogiseo_company_note_id || !!fields.반복 || fields.유형 === '반복' ||
+    (!!fields.관리앱 && fields.관리앱 !== '거기서');
+  return { candidate, fileOnly, card: { id, title, status, due, person: field('상대'), body,
+    synced: sync ? checkBaseline(JSON.parse(sync)) : undefined } };
+}
+
+/** 상태 전환만으로 원문, 주석, 다른 Obsidian 속성이나 줄바꿈을 다시 쓰지 않는다. */
+export function writeTask(original: string, card: TaskCard): string {
+  const { bom, lines, fields, body } = split(original);
+  const nl = original.includes('\r\n') ? '\r\n' : '\n';
+  const title = card.title.trim();
+  if (!title || !card.id) throw new Error('제목과 작업 ID가 필요해요.');
+  const changes: Record<string, string> = {
+    상태: card.status, title, task_id: card.id, 기한: card.due, 상대: card.person.trim(),
+    reminder_sync: card.synced ? JSON.stringify(checkBaseline(card.synced)) : '',
+  };
+  let header = lines;
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === (fields[key] ?? '')) continue;
+    const pattern = new RegExp('^' + key + '[ \\t]*:[^\\r\\n]*(?:\\r?\\n|$)', 'm');
+    const existing = header.match(pattern)?.[0];
+    // 여러 줄 속성, 인용된 키, 참조 등은 임의로 다시 쓰지 않는다.
+    if (Object.prototype.hasOwnProperty.call(fields, key) && (!existing ||
+      (yaml.load(existing, { schema: yaml.JSON_SCHEMA }) as Record<string, unknown>)[key] !== fields[key])) {
+      throw new Error(key + ' 속성을 한 줄로 정리한 뒤 다시 시도해 주세요.');
+    }
+    // 따옴표 안의 #은 제목의 일부일 수 있다.
+    const scalar = existing?.slice(existing.indexOf(':') + 1).trim() ?? '';
+    const suffix = scalar.match(/^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^"'].*?)?([ \t]+#.*)$/)?.[1] ?? '';
+    const next = value ? yaml.dump({ [key]: value }, { schema: yaml.JSON_SCHEMA, lineWidth: -1 }).trimEnd() + suffix + nl
+      : suffix ? suffix.trimStart() + nl : '';
+    header = existing ? header.replace(pattern, () => next) : header + next;
+  }
+  const content = bom + '---' + nl + header + '---' + nl +
+    (card.body === body ? body : card.body.replace(/\r?\n/g, nl));
+  const parsed = readTask('', content);
+  if (parsed.candidate || parsed.card.id !== card.id || parsed.card.title !== title ||
+    parsed.card.status !== card.status || parsed.card.due !== card.due || parsed.card.person !== card.person.trim() ||
+    (JSON.stringify(parsed.card.synced) ?? '') !== changes.reminder_sync) {
+    throw new Error('카드 속성을 저장할 수 없어요.');
+  }
+  return content;
+}

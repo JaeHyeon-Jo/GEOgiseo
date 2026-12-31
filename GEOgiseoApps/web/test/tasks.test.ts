@@ -1,0 +1,220 @@
+import { describe, expect, it, vi } from 'vitest';
+import { readTask, type TaskCard } from '@geogiseo/core';
+import { dayLabel, todayTask } from '../src/TaskTab.js';
+import { loadTasks, saveTask, type TaskFolder } from '../src/task-folder.js';
+import { mergeReminder, syncTasks, type ReminderBridge, type RemoteItem } from '../src/task-reminders.js';
+
+const base = { title: '준비', completed: false, due: '2026-12-31' };
+const card: TaskCard = { id: '', title: '준비', status: '답 기다림', body: '[[링크]]', person: '팀', due: base.due };
+
+const list = { sourceId: 'personal', listId: 'inbox', title: '받은 일', account: '내 계정', primary: true };
+const reminder = (itemId: string, fields: Partial<RemoteItem> = {}): RemoteItem => ({
+  ...base, id: '', itemId, externalId: 'cloud-' + itemId, ...fields,
+});
+
+function fixture() {
+  const docs = new Map<string, string>();
+  const folder: TaskFolder = {
+    name: 'Todo',
+    pair: { list, enabled: true, known: {} },
+    rememberPair(pair) { this.pair = pair; },
+    async create(path, content) {
+      const actual = docs.has(path) ? docs.size + '-' + path : path;
+      docs.set(actual, content);
+      return actual;
+    },
+    async replace(path, expected, content) {
+      if (docs.get(path) !== expected) throw new Error('파일 변경');
+      docs.set(path, content);
+    },
+    async read() { return { documents: Array.from(docs, ([path, content]) => ({ path, content })), skipped: 0 }; },
+  };
+  const items = new Map<string, RemoteItem>();
+  const api: ReminderBridge = {
+    lists: vi.fn(async () => ({ lists: [list] })),
+    read: vi.fn(async () => ({ items: [...items.values()] })),
+    save: vi.fn(async ({ id, value, expected }) => {
+      const result = expected ? { ...expected, ...value } : reminder(id, { id, ...value });
+      items.set(result.itemId, result);
+      return result;
+    }),
+  };
+  return { docs, folder, api, items, run: async () => syncTasks(folder, (await loadTasks(folder)).files, undefined, api) };
+}
+
+describe('폴더와 미리 알림', () => {
+  it('목록 연결 전에는 접근하지 않고 연결한 뒤 파일 이름이 바뀌어도 같은 항목에 완료를 반영한다', async () => {
+    const { docs, folder, api, items, run } = fixture();
+    const file = await saveTask(folder, card);
+    folder.pair!.enabled = false;
+    await run();
+    expect(api.read).not.toHaveBeenCalled();
+    folder.pair!.enabled = true;
+    const result = await run();
+    expect(result.errors).toEqual([]);
+    const id = file.card.id;
+    expect(items.get(id)).toMatchObject(base);
+    expect(api.save).toHaveBeenCalledWith({ ...list, id, value: base, expected: undefined });
+    docs.set('이동.md', docs.get(file.path)!.replace('상태: 답 기다림', '상태: 완료'));
+    docs.delete(file.path);
+    docs.set('일반.md', '메모');
+    docs.set('오류.md', '---\n상태: ??\n---');
+    const { files, skipped } = await loadTasks(folder);
+    expect(skipped).toBe(1);
+    expect(files).toHaveLength(2);
+    const updated = await syncTasks(folder, files, undefined, api);
+    expect(updated.count).toBe(1);
+    expect(items.get(id)?.completed).toBe(true);
+    expect(docs.get('일반.md')).toBe('메모');
+    expect(items.size).toBe(1);
+  });
+
+  it('폰의 제목·기한·완료를 가져오고 두 번 실행해도 다시 만들거나 되살리지 않는다', async () => {
+    const { folder, api, items, docs } = fixture();
+    const file = await saveTask(folder, { ...card, synced: base });
+    const remote = { title: '변경', due: '2027-01-01', completed: true };
+    items.set(file.card.id, reminder(file.card.id, { ...remote, id: file.card.id }));
+    const updated = await syncTasks(folder, [file], undefined, api);
+    expect(updated.errors).toEqual([]);
+    const content = docs.get(file.path)!;
+    expect(readTask(file.path, content).card).toMatchObject({
+      title: '변경', status: '완료', due: remote.due, synced: remote, body: card.body, person: card.person,
+    });
+    await syncTasks(folder, updated.files, undefined, api);
+    expect(docs.get(file.path)).toBe(content);
+    expect(api.save).not.toHaveBeenCalled();
+  });
+
+  it('두 곳에서 다른 속성을 바꾸면 합치고 같은 속성 충돌은 막는다', () => {
+    const local = { ...card, title: '수정', synced: base };
+    expect(mergeReminder(local, { ...base, completed: true })).toEqual({ ...base, title: '수정', completed: true });
+    expect(() => mergeReminder(local, { ...base, title: '외부' })).toThrow('제목');
+    expect(mergeReminder({ ...local, status: '완료', synced: { ...base, completed: true } }, base).completed).toBe(false);
+  });
+
+  it('삭제된 미리 알림이나 중복 ID에는 쓰지 않는다', async () => {
+    const { folder, api } = fixture();
+    const file = await saveTask(folder, { ...card, synced: base });
+    expect((await syncTasks(folder, [file], undefined, api)).errors[0]).toContain('찾지 못했어요');
+    expect((await syncTasks(folder, [file, { ...file, path: '복사.md' }], undefined, api)).errors).toHaveLength(2);
+    expect(api.save).not.toHaveBeenCalled();
+  });
+
+  it('연결 직후 외부에서 파일이 바뀌면 보존하고 재시도 시 이미 생성된 항목을 쓴다', async () => {
+    const { folder, docs, api } = fixture();
+    const file = await saveTask(folder, card);
+    docs.set(file.path, file.content + '추가');
+    expect((await syncTasks(folder, [file], undefined, api)).errors[0]).toContain('파일 변경');
+    const { files } = await loadTasks(folder);
+    const result = await syncTasks(folder, files, undefined, api);
+    expect(result.errors).toEqual([]);
+    expect(result.files[0]?.card.synced).toMatchObject(base);
+    expect(docs.get(file.path)).toContain('추가');
+    expect(api.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('Siri에서 같은 이름으로 만든 두 건을 가져오고 재실행 뒤에도 중복 없이 원본을 갱신한다', async () => {
+    const { docs, folder, api, items, run } = fixture();
+    items.set('a', reminder('a'));
+    items.set('b', reminder('b', { completed: true }));
+    const first = await run();
+    expect(first.imported).toBe(2);
+    expect(first.files.map(f => f.card.status)).toEqual(['새로 들어옴', '완료']);
+    expect(new Set(first.files.map(f => f.card.id)).size).toBe(2);
+    expect(api.save).not.toHaveBeenCalled();
+    const file = first.files[0]!;
+    expect(file.card.synced?.ref?.itemId).toBe('a');
+    folder.pair!.known = {};
+    await saveTask(folder, { ...file.card, title: '새 제목', body: '개인 메모' }, file);
+    const again = await run();
+    expect(again.errors).toEqual([]);
+    expect(items.get('a')?.title).toBe('새 제목');
+    expect(items.get('b')?.title).toBe('준비');
+    expect(JSON.stringify(vi.mocked(api.save).mock.calls)).not.toContain('개인 메모');
+    expect((await run()).imported).toBe(0);
+    expect(docs.size).toBe(2);
+    expect(api.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('옵시디언에서 상태만 적은 파일은 첫 동기화에서 ID를 받고, 일반 메모와 하위 폴더는 건드리지 않는다', async () => {
+    const { docs, api, items, run } = fixture();
+    docs.set('자료.md', '메모');
+    docs.set('업무/원문.md', '---\n상태: 오늘\n---\n내용');
+    docs.set('전화.md', '---\n상태: 오늘\n---\n연락');
+    await run();
+    expect(docs.get('전화.md')).toContain('task_id:');
+    expect(docs.get('자료.md')).toBe('메모');
+    expect(docs.get('업무/원문.md')).not.toContain('task_id:');
+    expect([...items.values()][0]?.title).toBe('전화');
+    expect(api.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('회사 저장 표시와 반복 활동은 개인 목록에 보내지 않는다', async () => {
+    const { docs, api, run } = fixture();
+    for (const key of ['geogiseo_company_note_id: abc', '관리앱: D+Day', '반복: 12일', '유형: 반복']) {
+      docs.set(key + '.md', '---\n상태: 오늘\n' + key + '\n---\n');
+    }
+    expect((await run()).count).toBe(0);
+    expect(api.save).not.toHaveBeenCalled();
+    for (const content of docs.values()) expect(content).not.toContain('task_id');
+  });
+
+  it('기기 ID가 바뀌어도 외부 ID로 원본을 찾고 삭제한 파일을 되살리지 않는다', async () => {
+    const { docs, items, run, api } = fixture();
+    items.set('a', reminder('a'));
+    const file = (await run()).files[0]!;
+    items.set('a', reminder('a', { itemId: 'new', completed: true }));
+    const changed = await run();
+    expect(changed.imported).toBe(0);
+    expect(changed.files[0]?.card.status).toBe('완료');
+    docs.delete(file.path);
+    expect((await run()).errors[0]).toContain('파일을 찾지 못했어요');
+    expect(docs.size).toBe(0);
+    expect(api.save).not.toHaveBeenCalled();
+  });
+
+  it('반복 항목과 외부 ID 중복은 가져오지 않는다', async () => {
+    const { docs, items, run } = fixture();
+    items.set('a', reminder('a', { unsupported: true }));
+    items.set('b', reminder('b'));
+    items.set('c', reminder('c', { externalId: 'cloud-b' }));
+    expect((await run()).errors).toHaveLength(2);
+    expect(docs.size).toBe(0);
+  });
+
+  it('충돌을 고를 때는 충돌한 속성만 선택하고 그 사이 변경된 값은 덮어쓰지 않는다', async () => {
+    const { folder, items, run, api } = fixture();
+    items.set('a', reminder('a'));
+    const file = (await run()).files[0]!;
+    await saveTask(folder, { ...file.card, title: '파일 제목' }, file);
+    items.set('a', reminder('a', { title: '폰 제목', completed: true }));
+    const before = (await run()).conflicts[0]!;
+    items.set('a', reminder('a', { title: '다시 수정', completed: true }));
+    const after = await syncTasks(folder, (await loadTasks(folder)).files, { ...before, prefer: 'file' }, api);
+    expect(after.conflicts).toHaveLength(1);
+    expect(api.save).not.toHaveBeenCalled();
+    const resolved = await syncTasks(folder, after.files, { ...after.conflicts[0]!, prefer: 'file' }, api);
+    expect(resolved.conflicts).toHaveLength(0);
+    expect(resolved.files[0]?.card).toMatchObject({ title: '파일 제목', status: '완료' });
+    expect(items.get('a')?.title).toBe('파일 제목');
+  });
+
+  it('한 번 연결한 카드를 다른 목록에 자동 복제하지 않는다', async () => {
+    const { folder, items, run, api } = fixture();
+    items.set('a', reminder('a'));
+    await run();
+    folder.pair = { list: { ...list, listId: 'another' }, enabled: true, known: {} };
+    items.clear();
+    expect((await run()).errors[0]).toContain('다른 목록');
+    expect(api.save).not.toHaveBeenCalled();
+  });
+
+  it('오늘로 정한 카드와 지난 기한을 모으고 완료한 카드는 제외한다', () => {
+    expect(todayTask(card, '2027-01-01')).toBe(true);
+    expect(todayTask({ ...card, status: '완료' }, '2027-01-01')).toBe(false);
+    expect(todayTask({ ...card, status: '오늘', due: '' }, '2026-12-30')).toBe(true);
+    expect(dayLabel(card.due, '2026-12-30')).toBe('D-1');
+    expect(dayLabel(card.due, '2026-12-31')).toBe('오늘 마감');
+    expect(dayLabel(card.due, '2027-01-02')).toBe('D+2');
+  });
+});
