@@ -150,7 +150,7 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
     setError('');
     setMessage('');
     setEditor({ file, card: file?.card ?? {
-      id: '', status: filter === '오늘' ? '오늘' : '새로 들어옴', title: '', body: '', due: '', person: '',
+      id: '', status: filter === '오늘' ? '오늘' : '새로 들어옴', title: '', body: '', due: '', person: '', url: '',
     } });
   }
 
@@ -196,11 +196,13 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
           </select></label>
           <label>기한<input type="date" value={card.due} onChange={e => change({ due: e.target.value })} /></label>
           <label>상대<input placeholder="이름 또는 팀" value={card.person} onChange={e => change({ person: e.target.value })} /></label>
+          <label>링크<input type="url" placeholder="https://…" value={card.url} onChange={e => change({ url: e.target.value })} /></label>
+          {/^https?:\/\//i.test(card.url) && <a className="link" href={card.url} target="_blank" rel="noreferrer">링크 열기</a>}
           <textarea aria-label="본문" placeholder="메모, 진행 상황, 옵시디언 링크…" rows={6}
             value={card.body} onChange={e => change({ body: e.target.value })} />
         </fieldset>
         <p className="task-info">{file?.fileOnly ? '이 파일은 개인 미리 알림에 보내지 않아요.' : paired
-          ? folder!.pair!.list.title + ' 목록과 제목·기한·완료 여부가 동기화돼요. 본문과 상대는 파일에만 남아요.'
+          ? folder!.pair!.list.title + ' 목록과 제목·기한·완료 여부·링크가 동기화돼요. 본문과 상대는 파일에만 남아요.'
           : '파일에 저장해요. iPhone에서 개인 미리 알림 목록을 연결하면 양방향으로 동기화돼요.'}</p>
       </div>
     </section>;
@@ -272,7 +274,9 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
           return <div key={conflict.path} className="task-start task-setup">
             <b>양쪽에서 변경됨 · {conflict.path}</b>
             <p>파일 · {card.title} · {card.due || '기한 없음'}<br/>
-              미리 알림 · {conflict.remote.title} · {conflict.remote.due || '기한 없음'}</p>
+              미리 알림 · {conflict.remote.title} · {conflict.remote.due || '기한 없음'}
+              {card.url !== conflict.remote.url && <><br/>파일 링크 · {card.url || '없음'}<br/>
+                미리 알림 링크 · {conflict.remote.url || '없음'}</>}</p>
             <div className="task-pair">
               <button disabled={!!busy} onClick={() => reload({ ...conflict, prefer: 'file' })}>파일 값 사용</button>
               <button disabled={!!busy} onClick={() => reload({ ...conflict, prefer: 'reminder' })}>미리 알림 값 사용</button>
@@ -297,6 +301,7 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
                 {card.due && <span className={!done && card.due <= today ? 'task-due' : ''}>
                   {card.due}{!done && ' · ' + dayLabel(card.due, today)}</span>}
                 {card.person && <span>{card.person}</span>}
+                {card.url && <span>링크 있음</span>}
                 {file.fileOnly && <span>파일 전용</span>}
                 {!file.fileOnly && card.synced && <span>{pendingReminder(card) ? '동기화 대기' : '미리 알림'}</span>}
               </small>}

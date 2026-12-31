@@ -2125,6 +2125,7 @@ button.reader-star { flex: none; padding: 4px; min-width: 40px; min-height: 40px
 .task-start { padding: 22px; }
 .task-start h2 { font-size: 21px; margin: 0; }
 .task-start p, .task-empty { color: var(--muted-strong); font-size: 16px; line-height: 1.6; word-break: keep-all; }
+.task-start p { overflow-wrap: anywhere; }
 .task-empty { padding: 24px 0; text-align: center; }
 .tasks .task-add { background: var(--accent); color: white; font-weight: 600; }
 .task-tools, .task-filters { display: flex; margin: 0 16px; }

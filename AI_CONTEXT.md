@@ -62,6 +62,8 @@
 
 ## 현재 상태
 
+- 할 일 카드의 링크와 Apple 미리 알림 URL을 양방향으로 맞춘다. Markdown의 `reminder_url`과 마지막 동기화 값을 저장한다. 새 미리 알림은 메모에 연결 ID를 남기며 기존 URL 표식도 읽는다. 서버 빌드·테스트·iOS 자산 복사와 Swift 구문 확인을 마쳤다.
+
 - `feature/folder-task-cards`에서 1단계 개인 일반 할 일의 양방향 동기화를 구현했다. Linux 전체 빌드·타입 검사·테스트(코어 37개, 웹 68개, MCP 통과)와 `ios:sync`, Swift 두 파일의 구문 분석을 통과했다. 모의 iPhone에서 목록 선택, 지연된 앱 시작 동기화 중 메모 입력, 복귀 중복 신호와 편집 보류, 권한 오류·중지, 기존 보관함 연결과 저장을 확인했다. 이번 변경의 Apple SDK 컴파일·실기기·원격 CI·TestFlight는 미확인이다. D+Day 실데이터와 회사 저장 기능은 변경하지 않았다. 아래 main 및 배포 기록은 이전 버전 기준이다.
 
 - `investigate/vault-startup-delay`에서 보관함 복원과 저장을 개선했다. 서버 빌드·타입 검사·테스트(웹 55개)·`ios:sync` 및 모의 iPhone에서 느린 목록과 저장, 연결 실패·재연결, 보관함 변경, 회사 저장, Watch 수신 쓰기 실패와 재시도를 확인했다. Swift 빌드·실제 iCloud 속도·TestFlight는 미확인이다.

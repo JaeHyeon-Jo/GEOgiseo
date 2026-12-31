@@ -4,8 +4,8 @@ import { dayLabel, todayTask } from '../src/TaskTab.js';
 import { loadTasks, saveTask, type TaskFolder } from '../src/task-folder.js';
 import { mergeReminder, syncTasks, type ReminderBridge, type RemoteItem } from '../src/task-reminders.js';
 
-const base = { title: '준비', completed: false, due: '2026-12-31' };
-const card: TaskCard = { id: '', title: '준비', status: '답 기다림', body: '[[링크]]', person: '팀', due: base.due };
+const base = { title: '준비', completed: false, due: '2026-12-31', url: '' };
+const card: TaskCard = { id: '', title: '준비', status: '답 기다림', body: '[[링크]]', person: '팀', due: base.due, url: '' };
 
 const list = { sourceId: 'personal', listId: 'inbox', title: '받은 일', account: '내 계정', primary: true };
 const reminder = (itemId: string, fields: Partial<RemoteItem> = {}): RemoteItem => ({
@@ -92,6 +92,36 @@ describe('폴더와 미리 알림', () => {
     expect(mergeReminder({ ...local, status: '완료', synced: { ...base, completed: true } }, base).completed).toBe(false);
   });
 
+  it('기존 연결에서 미리 알림 URL을 가져오고 변경과 삭제를 같은 항목에 반영한다', async () => {
+    const { folder, items, run, api, docs } = fixture();
+    const { url: _url, ...legacy } = base;
+    const file = await saveTask(folder, { ...card, synced: legacy });
+    const id = file.card.id;
+    items.set('a', reminder('a', { id, url: 'https://example.com/a#part' }));
+    const imported = await run();
+    expect(imported.errors).toEqual([]);
+    expect(imported.files[0]?.card).toMatchObject({ url: 'https://example.com/a#part', body: '[[링크]]' });
+    expect(docs.get(file.path)).toContain('reminder_url:');
+    expect(api.save).not.toHaveBeenCalled();
+
+    const linked = imported.files[0]!;
+    await saveTask(folder, { ...linked.card, url: 'https://example.com/b' }, linked);
+    expect((await run()).errors).toEqual([]);
+    expect(items.get('a')?.url).toBe('https://example.com/b');
+    items.set('a', { ...items.get('a')!, url: '' });
+    expect((await run()).files[0]?.card.url).toBe('');
+    expect(docs.get(file.path)).not.toContain('reminder_url:');
+    expect(items.size).toBe(1);
+  });
+
+  it('링크를 양쪽에서 고친 경우 선택한 값만 보내고 미리 알림의 다른 속성은 가져온다', () => {
+    const local = { ...card, url: 'https://example.com/file', synced: base };
+    const other = { ...base, url: 'https://example.com/reminder', completed: true };
+    expect(() => mergeReminder(local, other)).toThrow('링크');
+    expect(mergeReminder(local, other, 'file')).toEqual({ ...other, url: local.url });
+    expect(mergeReminder(local, other, 'reminder')).toEqual(other);
+  });
+
   it('삭제된 미리 알림이나 중복 ID에는 쓰지 않는다', async () => {
     const { folder, api } = fixture();
     const file = await saveTask(folder, { ...card, synced: base });
@@ -115,7 +145,7 @@ describe('폴더와 미리 알림', () => {
 
   it('Siri에서 같은 이름으로 만든 두 건을 가져오고 재실행 뒤에도 중복 없이 원본을 갱신한다', async () => {
     const { docs, folder, api, items, run } = fixture();
-    items.set('a', reminder('a'));
+    items.set('a', reminder('a', { url: 'https://example.com/siri' }));
     items.set('b', reminder('b', { completed: true }));
     const first = await run();
     expect(first.imported).toBe(2);
@@ -124,11 +154,13 @@ describe('폴더와 미리 알림', () => {
     expect(api.save).not.toHaveBeenCalled();
     const file = first.files[0]!;
     expect(file.card.synced?.ref?.itemId).toBe('a');
+    expect(file.card.url).toBe('https://example.com/siri');
     folder.pair!.known = {};
     await saveTask(folder, { ...file.card, title: '새 제목', body: '개인 메모' }, file);
     const again = await run();
     expect(again.errors).toEqual([]);
     expect(items.get('a')?.title).toBe('새 제목');
+    expect(items.get('a')?.url).toBe('https://example.com/siri');
     expect(items.get('b')?.title).toBe('준비');
     expect(JSON.stringify(vi.mocked(api.save).mock.calls)).not.toContain('개인 메모');
     expect((await run()).imported).toBe(0);

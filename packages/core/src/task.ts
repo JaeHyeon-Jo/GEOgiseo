@@ -7,6 +7,7 @@ export interface ReminderFields {
   title: string;
   due: string;
   completed: boolean;
+  url: string;
 }
 
 export interface ReminderRef {
@@ -22,7 +23,15 @@ export interface TaskCard {
   due: string;
   person: string;
   body: string;
-  synced?: ReminderFields & { ref?: ReminderRef };
+  url: string;
+  synced?: Omit<ReminderFields, 'url'> & { url?: string; ref?: ReminderRef };
+}
+
+function validReminderURL(value: string): boolean {
+  if (!value) return true;
+  if (!/^[a-z][a-z\d+.-]*:[^\s\x00-\x1f\x7f]+$/i.test(value) ||
+      /^(?:geogiseo|dplusday):/i.test(value)) return false;
+  return !/^https?:/i.test(value) || /^https?:\/\/[^/?#]+/i.test(value);
 }
 
 export function validTaskDate(value: string): boolean {
@@ -49,11 +58,14 @@ export function checkReminder(value: ReminderFields): ReminderFields {
     || typeof value.due !== 'string' || !validTaskDate(value.due) || typeof value.completed !== 'boolean') {
     throw new Error('미리 알림의 제목이나 기한을 확인해 주세요.');
   }
-  return { title: value.title, due: value.due, completed: value.completed };
+  if (typeof value.url !== 'string' || !validReminderURL(value.url)) {
+    throw new Error('미리 알림 URL을 확인해 주세요.');
+  }
+  return { title: value.title, due: value.due, completed: value.completed, url: value.url };
 }
 
 function checkBaseline(value: NonNullable<TaskCard['synced']>) {
-  const fields = checkReminder(value);
+  const fields = { ...checkReminder({ ...value, url: value?.url === undefined ? '' : value.url }), url: value?.url };
   if (value.ref === undefined) return fields;
   const ref = value.ref;
   if (!ref || typeof ref.listId !== 'string' || !ref.listId || typeof ref.itemId !== 'string' ||
@@ -79,10 +91,12 @@ export function readTask(path: string, content: string): { card: TaskCard; candi
     || (sync && (!id || candidate))) throw new Error('카드 속성을 확인해 주세요.');
   const fallback = path.split('/').pop()!.replace(/\.md$/i, '').normalize('NFC');
   const title = field('title').trim() || fallback.replace(/ \d{4}-\d{6}-\d{3}$/, '') || fallback;
+  const url = field('reminder_url');
+  if (!validReminderURL(url)) throw new Error('reminder_url 속성을 확인해 주세요.');
   // 반복 활동 및 회사 내보내기 메모는 개인 일반 미리 알림으로 발행하지 않는다.
   const fileOnly = !!fields.geogiseo_company_note_id || !!fields.반복 || fields.유형 === '반복' ||
     (!!fields.관리앱 && fields.관리앱 !== '거기서');
-  return { candidate, fileOnly, card: { id, title, status, due, person: field('상대'), body,
+  return { candidate, fileOnly, card: { id, title, status, due, person: field('상대'), body, url,
     synced: sync ? checkBaseline(JSON.parse(sync)) : undefined } };
 }
 
@@ -94,7 +108,7 @@ export function writeTask(original: string, card: TaskCard): string {
   if (!title || !card.id) throw new Error('제목과 작업 ID가 필요해요.');
   const changes: Record<string, string> = {
     상태: card.status, title, task_id: card.id, 기한: card.due, 상대: card.person.trim(),
-    reminder_sync: card.synced ? JSON.stringify(checkBaseline(card.synced)) : '',
+    reminder_url: card.url.trim(), reminder_sync: card.synced ? JSON.stringify(checkBaseline(card.synced)) : '',
   };
   let header = lines;
   for (const [key, value] of Object.entries(changes)) {
@@ -118,7 +132,7 @@ export function writeTask(original: string, card: TaskCard): string {
   const parsed = readTask('', content);
   if (parsed.candidate || parsed.card.id !== card.id || parsed.card.title !== title ||
     parsed.card.status !== card.status || parsed.card.due !== card.due || parsed.card.person !== card.person.trim() ||
-    (JSON.stringify(parsed.card.synced) ?? '') !== changes.reminder_sync) {
+    parsed.card.url !== changes.reminder_url || (JSON.stringify(parsed.card.synced) ?? '') !== changes.reminder_sync) {
     throw new Error('카드 속성을 저장할 수 없어요.');
   }
   return content;
