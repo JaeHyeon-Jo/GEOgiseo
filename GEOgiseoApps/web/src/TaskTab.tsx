@@ -190,7 +190,8 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
         {file && <p className="task-path">{file.path}</p>}
         {file?.candidate && <p className="task-info">저장하면 이 파일의 맨 위에 할 일 속성이 추가돼요.</p>}
         <fieldset disabled={!!busy}>
-          <input autoFocus={!file} aria-label="제목" className="task-title" placeholder="무엇을 해야 하나요?"
+          <textarea autoFocus={!file} aria-label="제목" className="task-title" placeholder="무엇을 해야 하나요?"
+            rows={2}
             value={card.title} onChange={e => change({ title: e.target.value })} />
           <label>상태<select value={card.status} onChange={e => change({ status: e.target.value as TaskCard['status'] })}>
             {taskStatuses.map(status => <option key={status}>{status}</option>)}

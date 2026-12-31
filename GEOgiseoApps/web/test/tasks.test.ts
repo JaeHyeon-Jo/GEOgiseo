@@ -114,6 +114,27 @@ describe('폴더와 미리 알림', () => {
     expect(items.size).toBe(1);
   });
 
+  it('웹에서 공유한 긴 여러 줄 제목과 URL을 같은 카드에 보존한다', async () => {
+    const { folder, items, run, api, docs } = fixture();
+    const title = '★ 출판사 소개\r\n' + '책 소개와 추천글입니다. '.repeat(25) + '\n내용';
+    const url = 'https://example.com/goods/detail/12345';
+    items.set('book', reminder('book', { title, url, due: '' }));
+
+    const result = await run();
+    expect(result.errors).toEqual([]);
+    expect(result.imported).toBe(1);
+    const file = result.files[0]!;
+    expect(file.card).toMatchObject({ title, url, due: '' });
+    expect(file.content).toContain('reminder_url: ' + url);
+    expect(new TextEncoder().encode(file.path.normalize('NFD').replace(/\.md$/, '-1000.md')).length).toBeLessThanOrEqual(255);
+    expect(api.save).not.toHaveBeenCalled();
+
+    await saveTask(folder, { ...file.card, url: 'https://example.com/new' }, file);
+    expect((await run()).errors).toEqual([]);
+    expect(items.get('book')).toMatchObject({ title, url: 'https://example.com/new' });
+    expect(docs.size).toBe(1);
+  });
+
   it('링크를 양쪽에서 고친 경우 선택한 값만 보내고 미리 알림의 다른 속성은 가져온다', () => {
     const local = { ...card, url: 'https://example.com/file', synced: base };
     const other = { ...base, url: 'https://example.com/reminder', completed: true };
