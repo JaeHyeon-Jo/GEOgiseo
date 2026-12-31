@@ -2,3 +2,4 @@
 export * from './geo.js';
 export * from './note.js';
 export * from './index-store.js';
+export * from './task.js';

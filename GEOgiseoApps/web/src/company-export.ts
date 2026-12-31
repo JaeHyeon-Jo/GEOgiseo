@@ -10,7 +10,7 @@ export async function exportMemoToFiles({ filename, content }: CompanyMarkdownFi
   return /\.md$/i.test(savedName) ? savedName : filename;
 }
 
-function cardFilename(title: string, savedAt: Date): string {
+export function cardFilename(title: string, savedAt: Date): string {
   let stem = title.normalize('NFC')
     .replace(/[\\/:*?"<>|#^\[\]\p{Cc}]/gu, ' ')
     .replace(/\s+/g, ' ')

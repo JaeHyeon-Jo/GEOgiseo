@@ -1,16 +1,19 @@
 # GEOgiseo — AI 작업 맥락
 
-최종 갱신: 2026-12-24. 작업 전에 읽고 의미 있는 작업 후 갱신한다. 과거 변경 경위는 `CHANGELOG.md`에 기록한다.
+최종 갱신: 2026-12-31. 작업 전에 읽고 의미 있는 작업 후 갱신한다. 과거 변경 경위는 `CHANGELOG.md`에 기록한다.
 
 ## 프로젝트 목적
 
-위치에 묶인 노트를 마크다운 파일로 저장하는 로컬 우선 앱. React·Capacitor iPhone 앱, SwiftUI Apple Watch 앱·컴플리케이션, 웹 미리보기와 로컬 Vault용 MCP 서버를 포함한다. 상세 설계는 `docs/DESIGN.md`이며 초기 계획과 현재 구현을 구분한다.
+위치 메모와 폴더별 할 일 카드를 마크다운 파일로 저장하는 로컬 우선 앱. React·Capacitor iPhone 앱, SwiftUI Apple Watch 앱·컴플리케이션, 웹 미리보기와 로컬 Vault용 MCP 서버를 포함한다. 상세 설계는 `docs/DESIGN.md`이며 초기 계획과 현재 구현을 구분한다.
 
 ## 주요 구조
 
 | 위치 | 역할 |
 |---|---|
 | `packages/core` | 노트 파싱·직렬화, 좌표, 근접 인덱스 |
+| `packages/core/src/task.ts` | 할 일 카드 속성 파싱·부분 수정·동기화 기준값 검증 |
+| `GEOgiseoApps/web/src/TaskTab.tsx`, `task-folder.ts`, `task-reminders.ts` | 할 일 전용 폴더·카드 편집·미리 알림 동기화 |
+| `GEOgiseoApps/web/ios/App/TaskRemindersPlugin.swift` | iPhone EventKit 권한·선택한 개인 목록·연결 항목 조회와 저장 |
 | `packages/mcp-server` | 로컬 마크다운 Vault용 MCP 서버 |
 | `GEOgiseoApps/web/src` | React 화면, 노트 편집, Vault·위치·네이티브 지도·Watch 연결 |
 | `GEOgiseoApps/web/src/places.ts` | 즐겨찾기 JSON 검증·기존 앱 데이터 이관·보관함 저장/복원 |
@@ -54,8 +57,12 @@
 10. Xcode Cloud post-clone은 Verify와 같은 Node.js 22를 사용한다. 적합한 `node`와 `npx`가 없으면 Homebrew `node@22`의 전용 경로를 추가한다. 준비 단계별 시작과 오류 종료 코드를 기록한다.
 11. iPhone은 `checkFolder`로 접근을 확인한 후 보관함을 표시한다. 즐겨찾기 복원과 메모 목록 읽기를 분리한다. 폴더 확인과 즐겨찾기 로딩 중에는 초안을 작성할 수 있고, 전체 목록이 오기 전에도 신규 메모와 Watch 메모를 `keepBoth`로 저장한다. 저장·삭제 결과는 `NoteScan`으로 읽기 결과와 합친다.
 12. iPhone 개인 보관함 한 곳의 Markdown 본문을 앱 Caches에 파일 보호를 적용해 최대 12 MiB까지 캐시한다. 실제 폴더·파일 목록과 경로를 검사하고 수정 시각·생성 시각·크기가 같으면 재사용한다. 수동 새로고침은 원본을 읽고, 위클리·문서 탭은 이 캐시를 사용하지 않는다.
+13. 할 일의 정본은 개인 전용 폴더 바로 아래의 Markdown 파일이다. iPhone에서 사용자가 연결한 개인 목록 하나와 제목·기한·완료를 양방향 동기화한다. 앱 시작과 복귀, 할 일 탭 진입·저장·새로고침 때 실행한다. 메모와 별도 파일 대기열을 사용하고 카드 편집 중에는 동기화를 미룬다. 백그라운드 작업과 단축어는 사용하지 않는다.
+14. `task_id`와 `reminder_sync`에 파일 ID, 연결 대상, 마지막 합의 값을 보관하고 기기에도 폴더별 연결 이력을 둔다. 연결 누락·중복은 보류하며 삭제 전파는 없다. 다른 관리앱·회사 표시·반복 항목은 일반 미리 알림으로 만들지 않는다. 회사·공유 목록 여부는 사용자가 확인한다. [설정과 복구](docs/TASKS.md).
 
 ## 현재 상태
+
+- `feature/folder-task-cards`에서 1단계 개인 일반 할 일의 양방향 동기화를 구현했다. Linux 전체 빌드·타입 검사·테스트(코어 37개, 웹 68개, MCP 통과)와 `ios:sync`, Swift 두 파일의 구문 분석을 통과했다. 모의 iPhone에서 목록 선택, 지연된 앱 시작 동기화 중 메모 입력, 복귀 중복 신호와 편집 보류, 권한 오류·중지, 기존 보관함 연결과 저장을 확인했다. 이번 변경의 Apple SDK 컴파일·실기기·원격 CI·TestFlight는 미확인이다. D+Day 실데이터와 회사 저장 기능은 변경하지 않았다. 아래 main 및 배포 기록은 이전 버전 기준이다.
 
 - `investigate/vault-startup-delay`에서 보관함 복원과 저장을 개선했다. 서버 빌드·타입 검사·테스트(웹 55개)·`ios:sync` 및 모의 iPhone에서 느린 목록과 저장, 연결 실패·재연결, 보관함 변경, 회사 저장, Watch 수신 쓰기 실패와 재시도를 확인했다. Swift 빌드·실제 iCloud 속도·TestFlight는 미확인이다.
 
@@ -99,6 +106,9 @@
 - 머지 결과 문서는 중복 배포를 피하도록 서버 로컬에 기록한다. 이 기록만을 위해 main을 추가 push하지 않는다.
 
 ## 미확인 사항과 다음 일
+
+- 할 일 브랜치를 원격 Verify 또는 Mac에서 빌드하고 별도 테스트 폴더와 목록으로 Siri 신규 등록, 앱 실행·복귀, 권한 재허용, 동명 목록 구분, 기한과 완료 왕복, 파일 변경·삭제 후 재동기화 및 iCloud 전달 지연을 확인한다.
+- 다음 단계는 D+Day의 오늘 카드·수행 간격 그래프, 이후 반복 계산·이력 이관이다. 이관 전까지 다음 차례 생성은 기존 D+Day가 담당한다. 기존 회사 저장은 개인 메모를 먼저 쓰므로 회사 OneDrive로 완전히 분리할 때 별도 논의한다.
 
 - 실제 iPhone에서 최초 연결과 재실행의 대기 시간, iCloud에서 내려받는 중에 동명 메모 저장, 외부 파일 변경·삭제 및 수동 새로고침, Watch 동시 저장을 확인한다.
 

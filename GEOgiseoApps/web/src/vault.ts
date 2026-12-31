@@ -34,13 +34,15 @@ type NoteWrite = { bookmark: string; path: string; content: string };
 interface VaultAccessPlugin {
   pickFolder(): Promise<{ bookmark: string; name: string }>;
   checkFolder(options: { bookmark: string }): Promise<{ bookmark?: string }>;
-  readNotes(options: { bookmark: string; useCache: boolean }): Promise<{
+  readNotes(options: { bookmark: string; useCache?: boolean; tasks?: boolean }): Promise<{
     skippedNoteCount?: number;
     notes: { path: string; content: string }[];
     bookmark?: string;
   }>;
-  writeNote(options: NoteWrite & { keepBoth: true }): Promise<{ bookmark?: string; filename: string }>;
+  writeNote(options: NoteWrite & { keepBoth: true; tasks?: boolean }): Promise<{ bookmark?: string; filename: string }>;
   writeNote(options: NoteWrite): Promise<{ bookmark?: string }>;
+  replaceWeekly(options: NoteWrite & { expected: string }): Promise<{ bookmark?: string }>;
+  replaceTask(options: NoteWrite & { expected: string }): Promise<{ bookmark?: string }>;
   exportNote(file: { filename: string; content: string }): Promise<{ filename: string }>;
   deleteNote(options: { bookmark: string; path: string }): Promise<{ bookmark?: string }>;
   readPlaces(options: { bookmark: string }): Promise<{ content: string | null; bookmark?: string }>;

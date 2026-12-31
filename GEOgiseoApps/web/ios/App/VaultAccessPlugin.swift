@@ -16,6 +16,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
         CAPPluginMethod(name: "readNotes", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writeNote", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportNote", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "replaceTask", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "replaceWeekly", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "deleteNote", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readPlaces", returnType: CAPPluginReturnPromise),
@@ -26,6 +27,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     private var exportFile: URL?
     private let fileQueue = DispatchQueue(label: "app.geogiseo.vault-files", qos: .userInitiated)
     // iCloud 본문 다운로드가 저장·즐겨찾기·폴더 확인을 가로막지 않게 한다.
+    private let taskQueue = DispatchQueue(label: "app.geogiseo.task-files", qos: .utility)
     private let scanQueue = DispatchQueue(label: "app.geogiseo.vault-scan", qos: .utility)
     private let maximumNoteSize = 5 * 1024 * 1024
     private let maximumPlacesSize = 1024 * 1024
@@ -183,7 +185,8 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
         guard let bookmark = call.getString("bookmark") else { call.reject("bookmark 가 필요합니다."); return }
         let useCache = call.getBool("useCache")
         // 문서 탭은 기존 읽기·Weekly 쓰기 순서를 유지하고 캐시를 사용하지 않는다.
-        let queue = useCache == nil ? fileQueue : scanQueue
+        let tasks = call.getBool("tasks", false)
+        let queue = tasks ? taskQueue : (useCache == nil ? fileQueue : scanQueue)
         queue.async { [weak self] in
             guard let self else { return }
             do {
@@ -210,7 +213,8 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
                 guard let enumerator = FileManager.default.enumerator(
                     at: folderURL,
                     includingPropertiesForKeys: keys,
-                    options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                    options: tasks ? [.skipsHiddenFiles, .skipsPackageDescendants, .skipsSubdirectoryDescendants]
+                        : [.skipsHiddenFiles, .skipsPackageDescendants],
                     errorHandler: { _, _ in skippedNoteCount += 1; return true }
                 ) else {
                     throw self.vaultError(code: 2, description: "폴더를 열 수 없습니다.")
@@ -271,15 +275,24 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
 
     // 같은 기기에서 조정된 파일을 읽고 비교한 뒤에만 교체한다.
     @objc func replaceWeekly(_ call: CAPPluginCall) {
+        replaceMarkdown(call, weekly: true)
+    }
+
+    @objc func replaceTask(_ call: CAPPluginCall) {
+        replaceMarkdown(call, weekly: false)
+    }
+
+    private func replaceMarkdown(_ call: CAPPluginCall, weekly: Bool) {
         guard let bookmark = call.getString("bookmark"), let path = call.getString("path"),
               let expected = call.getString("expected"), let content = call.getString("content") else {
             call.reject("bookmark, path, expected, content 가 필요합니다."); return
         }
-        guard URL(fileURLWithPath: path).lastPathComponent.range(of: #"^\d{4}-W\d{2}\.md$"#, options: [.regularExpression, .caseInsensitive]) != nil,
+        guard !weekly || URL(fileURLWithPath: path).lastPathComponent.range(of: #"^\d{4}-W\d{2}\.md$"#, options: [.regularExpression, .caseInsensitive]) != nil,
               content.utf8.count <= maximumNoteSize else {
-            call.reject("Weekly Markdown 파일만 수정할 수 있습니다."); return
+            call.reject("파일 이름 또는 크기를 확인해 주세요."); return
         }
-        fileQueue.async { [weak self] in
+        let queue = weekly ? fileQueue : taskQueue
+        queue.async { [weak self] in
             guard let self else { return }
             do {
                 let (folderURL, refreshed) = try self.resolveBookmark(bookmark)
@@ -289,7 +302,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
                 let values = try candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
                 guard values.isRegularFile == true, values.isSymbolicLink != true,
                       (values.fileSize ?? 0) <= self.maximumNoteSize else {
-                    throw self.vaultError(code: 2, description: "Weekly 파일을 열 수 없습니다.")
+                    throw self.vaultError(code: 2, description: "Markdown 파일을 열 수 없습니다.")
                 }
                 var coordinationError: NSError?
                 var operationError: Error?
@@ -304,7 +317,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
                 var result: [String: Any] = [:]
                 if let refreshed = refreshed { result["bookmark"] = refreshed }
                 call.resolve(result)
-            } catch { call.reject("별표 저장 실패: \(error.localizedDescription)") }
+            } catch { call.reject("파일 저장 실패: \(error.localizedDescription)") }
         }
     }
 
@@ -323,7 +336,8 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
             call.reject("Markdown(.md) 파일 이름만 사용할 수 있습니다.")
             return
         }
-        fileQueue.async { [weak self] in
+        let queue = call.getBool("tasks", false) ? taskQueue : fileQueue
+        queue.async { [weak self] in
             guard let self else { return }
             do {
                 let (folderURL, refreshed) = try self.resolveBookmark(bookmark)

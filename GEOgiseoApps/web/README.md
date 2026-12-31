@@ -26,7 +26,7 @@ pod install --deployment
 open App.xcworkspace
 ```
 
-`ios:sync`는 웹 빌드 → `cap copy ios` → `patch-ios-plugins.mjs`. 마지막 단계가 `VaultAccessPlugin`, `NativeMapPlugin`, `WatchBridgePlugin` 등록을 보존한다. 네이티브 프로젝트를 다시 만들거나 `cap copy`만 실행하지 않는다. GPS·폴더 권한·Watch 통신은 실제 기기로 확인한다.
+`ios:sync`는 웹 빌드 → `cap copy ios` → `patch-ios-plugins.mjs`. 마지막 단계가 `VaultAccessPlugin`, `TaskRemindersPlugin`, `NativeMapPlugin`, `WatchBridgePlugin` 등록을 보존한다. 네이티브 프로젝트를 다시 만들거나 `cap copy`만 실행하지 않는다. GPS·폴더 권한·[할 일과 미리 알림](../../docs/TASKS.md)·Watch 통신은 실제 기기로 확인한다.
 
 ## 배포
 

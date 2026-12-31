@@ -18,11 +18,12 @@ import { NoteScan, noteFilenameByTimePlace, uniquePath } from './notes.js';
 import { isVaultSupported, pickVault, restoreVault, type Vault } from './vault.js';
 import { NativeMap, type NativeMapMarker } from './nativeMap.js';
 import { WatchBridge } from './watchBridge.js';
+import { TaskTab } from './TaskTab.js';
 import { ReadingTab } from './ReadingTab.js';
 import { loadPlaces, cachePlaces, restorePlaces, persistPlaces, type FavoritePlace } from './places.js';
 
 // ── Types ─────────────────────────────────────────────────
-type Tab = 'new' | 'map' | 'notes' | 'settings';
+type Tab = 'tasks' | 'new' | 'map' | 'notes' | 'settings';
 type DocumentView = 'memos' | 'reading' | 'company';
 type FolderSource = { kind: 'folder'; vault: Vault; name: string };
 type Source = { kind: 'none' } | FolderSource;
@@ -1623,7 +1624,7 @@ export default function App() {
   }, [favoritePlaces, myLocation]);
 
   // ── Render ────────────────────────────────────────────
-  const indicatorIndex = tab === 'new' ? 0 : tab === 'notes' ? 1 : tab === 'map' ? 2 : 3;
+  const indicatorIndex = tab === 'new' ? 0 : tab === 'notes' ? 1 : tab === 'tasks' ? 2 : tab === 'map' ? 3 : 4;
   const isEditingExistingPlace = placeForm ? favoritePlaces.some((p) => p.id === placeForm.id) : false;
   const readingMemo = existingMode === 'read';
   const companySaveButton = companyExportSupported && (
@@ -1835,6 +1836,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <TaskTab active={tab === 'tasks'} viewport={sheetOverlayStyle} />
 
       {/* ── 지도 탭 ── */}
       {tab === 'map' && (
@@ -2306,6 +2309,12 @@ export default function App() {
             <button className={`nav-item${tab === 'notes' ? ' active' : ''}`} onClick={() => setTab('notes')}>
               <IconNote />
               <span>문서</span>
+            </button>
+            <button className={`nav-item${tab === 'tasks' ? ' active' : ''}`} onClick={() => setTab('tasks')}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" />
+              </svg>
+              <span>할 일</span>
             </button>
             <button className={`nav-item${tab === 'map' ? ' active' : ''}`} onClick={() => setTab('map')}>
               <IconMap />

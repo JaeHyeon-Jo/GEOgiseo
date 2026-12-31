@@ -28,6 +28,10 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>선택한 개인 미리 알림 목록과 할 일 폴더 사이에서 제목, 기한, 완료 여부를 동기화합니다.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>선택한 개인 미리 알림 목록과 할 일 폴더 사이에서 제목, 기한, 완료 여부를 동기화합니다.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>현재 위치를 노트에 기록합니다</string>
 	<key>UIApplicationSceneManifest</key>
