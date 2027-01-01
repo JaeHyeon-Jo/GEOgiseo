@@ -265,13 +265,20 @@ body {
   gap: 16px;
 }
 
-/* ── 지도 탭: 네이티브 지도가 화면 위~탭바 위를 채운다 (슬롯은 크기 변화 감지용) ── */
+/* 문서 헤더와 전환 버튼은 네이티브 지도 위에 남긴다. */
 .map-pane {
-  top: 0;
+  animation: none;
+  will-change: auto;
 }
 
 .map-slot {
   flex: 1;
+  min-height: 0;
+  margin-inline: 12px;
+}
+
+.map-slot > p {
+  padding: 20px 8px;
 }
 
 /* 지도 아래 · 탭바 위 기간 필터 (네이티브 지도는 이 위까지만 그린다) */
@@ -583,7 +590,7 @@ button.link.fse-cancel:hover {
   top: 4px;
   bottom: 4px;
   left: 4px;
-  width: calc((100% - 8px) / 5);
+  width: calc((100% - 8px) / 4);
   border-radius: 9999px;
   background: rgba(118, 118, 128, 0.14);
   transform: translateX(calc(var(--i, 0) * 100%));
@@ -1309,13 +1316,20 @@ button.link:hover {
 }
 
 .note-view-controls .view-seg {
-  width: min(100%, 320px);
+  width: min(100%, 380px);
 }
 
 .note-view-controls .view-seg-btn {
-  flex: 1;
-  padding-inline: 8px;
+  flex: 1 0 auto;
+  min-width: 0;
+  min-height: 40px;
+  padding-inline: 6px;
   white-space: nowrap;
+}
+
+@media (max-width: 360px) {
+  .note-view-controls { padding-inline: 12px; }
+  .note-view-controls .view-seg-btn { font-size: 13px; }
 }
 
 .timeline {
@@ -2173,6 +2187,19 @@ button.reader-star { flex: none; padding: 4px; min-width: 40px; min-height: 40px
 }
 .task-error { color: #b62723; }
 .task-card { display: flex; align-items: flex-start; padding: 2px 0; }
+.task-today-heading { margin: 12px 2px 14px; font-size: 21px; font-weight: 720; letter-spacing: -.025em; }
+.task-card-repeat {
+  background: color-mix(in srgb, var(--accent) 4%, var(--canvas));
+  border: 1px solid color-mix(in srgb, var(--accent) 14%, var(--divider));
+}
+.task-repeat-summary { display: block; margin-top: 12px; }
+.task-repeat-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.task-repeat-dates > span { display: grid; gap: 2px; align-content: start; }
+.task-repeat-dates strong { font-size: clamp(15px, 4.8vw, 19px); line-height: 1.2; letter-spacing: -.025em; }
+.task-repeat-dates time { font-size: 12px; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+.task-repeat-trend { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 5px 8px; margin-top: 11px; }
+.task-repeat-bars { height: 19px; min-width: 36px; display: flex; flex: 1; gap: 3px; align-items: flex-end; }
+.task-repeat-bars > span { width: 6px; max-width: 10%; border-radius: 2px 2px 0 0; background: var(--accent); opacity: .65; }
 .task-card button { border-radius: 16px; background: transparent; }
 .task-card .task-detail {
   flex: 1; min-width: 0; padding: 14px 14px 14px 0; text-align: left; overflow-wrap: anywhere; color: var(--ink);
@@ -2182,7 +2209,8 @@ button.reader-star { flex: none; padding: 4px; min-width: 40px; min-height: 40px
   font-size: 17px; font-weight: 600; white-space: pre-line;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
 }
-.task-detail small { display: flex; gap: 5px 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted-strong); margin-top: 6px; }
+.task-detail > small { display: flex; gap: 5px 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted-strong); margin-top: 6px; }
+.task-repeat-summary small { font-size: 12px; color: var(--muted-strong); font-weight: 500; }
 .task-state { color: var(--accent-hover); font-weight: 550; }
 .task-due { color: #bb3830; }
 .task-preview { display: block; margin-top: 6px; color: var(--muted-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }

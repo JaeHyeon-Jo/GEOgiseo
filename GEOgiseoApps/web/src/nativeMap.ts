@@ -28,7 +28,7 @@ export interface NativeMapPlugin {
   showPicker(options: { lat: number; lng: number; radiusM: number; showRadius?: boolean }): Promise<void>;
   startHeading(): Promise<void>;
   stopHeading(): Promise<void>;
-  /** 지도 탭 — 웹뷰 위 지정 영역에 지도를 띄운다(처음 한 번만 lat/lng로 센터링). */
+  /** 문서 지도 — 웹뷰의 지정 영역에 표시하고 첫 진입에만 lat/lng로 센터링한다. */
   embed(options: EmbedFrame & { lat: number; lng: number }): Promise<void>;
   setEmbedMarkers(options: { markers: NativeMapMarker[] }): Promise<void>;
   hideEmbed(): Promise<void>;
