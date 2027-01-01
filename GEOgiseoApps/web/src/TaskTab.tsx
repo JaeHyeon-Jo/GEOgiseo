@@ -301,7 +301,11 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
   const reload = (resolution?: Resolution) => void run('폴더 읽는 중…', () => refresh(folder!, resolution));
 
   return <section className="tab-pane tasks">
-    <div className="tab-header"><strong>할 일</strong>
+    <div className="tab-header task-heading">
+      <div>
+        {filter === '오늘' && <p>{dayHeading.format(new Date(today + 'T00:00:00Z'))}</p>}
+        <h1>{filter === '오늘' ? '오늘 할 일' : '할 일'}</h1>
+      </div>
       {folder && <button className="task-add" disabled={!!busy} onClick={() => edit()}>＋ 새 할 일</button>}
     </div>
     {!folder ? <div className="reader-scroll">
@@ -369,7 +373,6 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
         })}
         {skipped > 0 && <p className="task-info">읽을 수 없거나 카드 형식이 다른 파일 {skipped}개를 건너뛰었어요.</p>}
         {filter === '파일' && <p className="task-info">상태가 없는 Markdown 파일이에요. 선택한 뒤 저장하면 할 일이 돼요.</p>}
-        {filter === '오늘' && <h2 className="task-today-heading">{dayHeading.format(new Date(today + 'T00:00:00Z'))}</h2>}
         {!shown.length && !busy && <p className="task-empty">{filter === '진행 중' ? '진행 중인 할 일이 없어요.' :
           filter === '파일' ? '전환할 파일이 없어요.' : filter === '오늘' ? '오늘 처리할 일이 없어요.' : '완료한 일이 없어요.'}</p>}
         {shown.map(({ file, schedule }) => {
@@ -379,7 +382,8 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
           const recordToday = !!card.repeat && !done;
           const checkLabel = recordToday ? ' 오늘 수행' : done ? ' 다시 열기' : ' 완료';
           const showRepeat = !!card.repeat && !candidate && !done;
-          return <article className={`task-card${showRepeat ? ' task-card-repeat' : ''}`} key={file.path}>
+          return <article className={`task-card${showRepeat ? ' task-card-repeat' : ''}`}
+            data-due={schedule.due && schedule.due <= today && !done ? 'now' : undefined} key={file.path}>
             {!candidate && <button className="task-check" aria-label={card.title + checkLabel} title={checkLabel.trim()}
               disabled={!!busy || (recordToday && !!last && last >= today)}
               onClick={() => recordToday ? save({ file, card }, localDay()) :

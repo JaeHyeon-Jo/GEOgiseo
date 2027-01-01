@@ -80,6 +80,56 @@ body {
   height: 100%;
 }
 
+.app[data-tab="tasks"] {
+  --accent: #6d50a8;
+  --accent-hover: #5e4296;
+  --accent-focus: #6d50a8;
+  --accent-tint: #e9e0fb;
+  --ink: #292338;
+  --muted: #776e89;
+  --muted-strong: #625873;
+  --canvas: #fff;
+  --parchment: #f2eff8;
+  --pearl: #f9f7fd;
+  --fill: #ebe5f3;
+  --hairline: #dcd2e9;
+  --divider: #e4dced;
+  --glass-bg: rgba(253, 251, 255, .86);
+  --repeat-surface: #f8f4fe;
+  --repeat-highlight: #eae1fa;
+}
+
+.app[data-tab="notes"] {
+  --accent: #964d39;
+  --accent-hover: #793d2d;
+  --accent-focus: #964d39;
+  --accent-tint: #f3e3d6;
+  --ink: #30251f;
+  --muted: #877364;
+  --muted-strong: #735b4d;
+  --canvas: #fffbf5;
+  --parchment: #f7f0e7;
+  --pearl: #fcf7ef;
+  --fill: #efe4d8;
+  --hairline: #dfcbb9;
+  --divider: #e6d8ca;
+  --glass-bg: rgba(255, 250, 243, .88);
+  --radius-card: 16px;
+}
+
+.app:is([data-tab="tasks"], [data-tab="notes"]) {
+  color: var(--ink);
+  background: var(--parchment);
+}
+
+.app:is([data-tab="tasks"], [data-tab="notes"]) .nav-bar-wrap {
+  background: linear-gradient(to bottom, transparent, var(--parchment) 78%);
+}
+
+.app:is([data-tab="tasks"], [data-tab="notes"]) .nav-indicator {
+  background: var(--accent-tint);
+}
+
 /* ── 에러 배너 ───────────────────────────────────────── */
 .error {
   position: fixed;
@@ -1327,6 +1377,26 @@ button.link:hover {
   white-space: nowrap;
 }
 
+.app[data-tab="notes"] .tab-header strong {
+  font-family: "AppleMyungjo", Batang, Georgia, serif;
+  font-size: 34px;
+  letter-spacing: -.045em;
+}
+
+.app[data-tab="notes"] .note-view-controls .view-seg {
+  background: var(--fill);
+  border-radius: 14px;
+}
+
+.app[data-tab="notes"] .note-view-controls .view-seg-btn {
+  border-radius: 11px;
+}
+
+.app[data-tab="notes"] .note-view-controls .view-seg-btn.active {
+  color: var(--accent-hover);
+  box-shadow: none;
+}
+
 @media (max-width: 360px) {
   .note-view-controls { padding-inline: 12px; }
   .note-view-controls .view-seg-btn { font-size: 13px; }
@@ -1943,10 +2013,45 @@ button.swipe-action-btn {
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.recent-memo-list .timeline-date-header {
-  margin-inline: 0;
-  padding: 10px 2px 8px;
-  background: var(--parchment);
+.journal-day {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding-block: 9px 13px;
+}
+
+.journal-date {
+  display: grid;
+  gap: 1px;
+  margin: 6px 0 0;
+  color: var(--accent-hover);
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.journal-date strong {
+  font: 500 32px/.98 Georgia, serif;
+  letter-spacing: -.05em;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.journal-entries {
+  min-width: 0;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--hairline);
+}
+
+.journal-entries .swipe-row:last-child {
+  margin-bottom: 0;
+}
+
+@media (max-width: 360px) {
+  .journal-day { grid-template-columns: 32px minmax(0, 1fr); gap: 7px; }
+  .journal-entries { padding-inline-start: 7px; }
+  .journal-date strong { font-size: 28px; }
+  .journal-entries .recent-memo-item { gap: 7px; padding-inline: 10px; }
 }
 
 .recent-memo-list .swipe-row,
@@ -2169,17 +2274,25 @@ button.reader-star { flex: none; padding: 4px; min-width: 40px; min-height: 40px
 .dplus-other { margin-top: 8px; }
 .task-empty { padding: 24px 0; text-align: center; }
 .tasks .task-add { background: var(--accent); color: white; font-weight: 600; }
+.task-heading { align-items: flex-end; }
+.task-heading h1 {
+  margin: 0;
+  font-size: clamp(28px, 8.6vw, 36px);
+  line-height: 1.12;
+  letter-spacing: -.06em;
+}
+.task-heading p { margin: 0 0 3px; color: var(--accent-hover); font-size: 13px; font-weight: 650; }
 .task-tools, .task-filters { display: flex; margin: 0 16px; }
 .task-tools { justify-content: space-between; gap: 12px; }
 .task-tools button { height: 40px; white-space: nowrap; }
 .task-tools button:first-child { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-.task-filters { padding: 3px; background: var(--fill); border-radius: 13px; }
+.task-filters { border-bottom: 1px solid var(--divider); }
 .task-filters button {
-  flex: 1 0 auto; height: 36px; padding: 0 3px; background: none; color: var(--ink);
-  font-size: 14px; border-radius: 10px; white-space: nowrap;
+  flex: 1 0 auto; min-height: 44px; padding: 0 3px; background: none; color: var(--muted-strong);
+  font-size: 14px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; white-space: nowrap;
 }
 .task-filters span { font-size: 12px; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
-.task-filters [aria-pressed=true] { background: white; box-shadow: 0 1px 4px #0002; font-weight: 650; }
+.task-filters [aria-pressed=true] { border-bottom-color: var(--accent); font-weight: 700; color: var(--accent-hover); }
 .task-filters [aria-pressed=true] span { color: var(--accent-hover); }
 .tasks .task-sync { display: block; width: 100%; margin-bottom: 12px; background: var(--accent-tint); color: var(--accent-hover); }
 .task-path, .task-info, .task-error {
@@ -2187,19 +2300,24 @@ button.reader-star { flex: none; padding: 4px; min-width: 40px; min-height: 40px
 }
 .task-error { color: #b62723; }
 .task-card { display: flex; align-items: flex-start; padding: 2px 0; }
-.task-today-heading { margin: 12px 2px 14px; font-size: 21px; font-weight: 720; letter-spacing: -.025em; }
 .task-card-repeat {
-  background: color-mix(in srgb, var(--accent) 4%, var(--canvas));
-  border: 1px solid color-mix(in srgb, var(--accent) 14%, var(--divider));
+  background: var(--repeat-surface, var(--canvas));
+  border: 1px solid var(--divider);
 }
+.task-card-repeat[data-due="now"] { background: var(--repeat-highlight, var(--accent-tint)); }
 .task-repeat-summary { display: block; margin-top: 12px; }
 .task-repeat-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .task-repeat-dates > span { display: grid; gap: 2px; align-content: start; }
-.task-repeat-dates strong { font-size: clamp(15px, 4.8vw, 19px); line-height: 1.2; letter-spacing: -.025em; }
+.task-repeat-dates strong { font-size: clamp(15px, 5.1vw, 21px); line-height: 1.2; letter-spacing: -.045em; }
+.task-repeat-dates > span:first-child strong:not(.task-due) { color: var(--accent-hover); }
 .task-repeat-dates time { font-size: 12px; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
-.task-repeat-trend { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 5px 8px; margin-top: 11px; }
-.task-repeat-bars { height: 19px; min-width: 36px; display: flex; flex: 1; gap: 3px; align-items: flex-end; }
-.task-repeat-bars > span { width: 6px; max-width: 10%; border-radius: 2px 2px 0 0; background: var(--accent); opacity: .65; }
+.task-repeat-trend {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 5px 8px;
+  margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--hairline);
+}
+.task-repeat-bars { height: 24px; min-width: 36px; display: flex; flex: 1; gap: 4px; align-items: flex-end; }
+.task-repeat-bars > span { width: 7px; max-width: 10%; border-radius: 2px 2px 0 0; background: var(--accent); opacity: .55; }
+.task-repeat-bars > span:last-child { opacity: 1; }
 .task-card button { border-radius: 16px; background: transparent; }
 .task-card .task-detail {
   flex: 1; min-width: 0; padding: 14px 14px 14px 0; text-align: left; overflow-wrap: anywhere; color: var(--ink);
@@ -2216,6 +2334,7 @@ button.reader-star { flex: none; padding: 4px; min-width: 40px; min-height: 40px
 .task-preview { display: block; margin-top: 6px; color: var(--muted-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .task-card .task-check { padding: 15px 12px 15px 16px; }
 .task-check span { width: 22px; height: 22px; display: grid; place-content: center; border: 1.8px solid #b6b6bb; border-radius: 50%; }
+.task-card-repeat .task-check span { border-color: var(--accent); }
 .task-check span:not(:empty) { background: var(--accent); border-color: var(--accent); color: white; }
 .tasks.task-edit { z-index: 2050; }
 .task-edit > p { margin-inline: 20px; max-height: 20%; overflow: auto; }

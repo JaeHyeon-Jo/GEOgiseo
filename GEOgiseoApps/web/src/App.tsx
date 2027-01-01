@@ -1498,12 +1498,14 @@ export default function App() {
     const sorted = [...notes].sort(
       (a, b) => new Date(b.capturedAt ?? 0).getTime() - new Date(a.capturedAt ?? 0).getTime()
     );
-    const groups: { header: string; items: LocationNote[] }[] = [];
-    let lastHeader = '';
+    const groups: { key: string; day: Date | null; items: LocationNote[] }[] = [];
     for (const n of sorted) {
-      const h = fmtDateHeader(n.capturedAt);
-      if (h !== lastHeader) { groups.push({ header: h, items: [] }); lastHeader = h; }
-      groups[groups.length - 1]?.items.push(n);
+      const parsed = n.capturedAt ? new Date(n.capturedAt) : null;
+      const day = parsed && Number.isFinite(parsed.getTime()) ? parsed : null;
+      const key = day?.toDateString() ?? 'undated';
+      const previous = groups.at(-1);
+      if (previous?.key === key) previous.items.push(n);
+      else groups.push({ key, day, items: [n] });
     }
     return groups;
   }, [notes]);
@@ -1755,7 +1757,7 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div className="app" data-tab={tab}>
       {error && (
         // 저장 버튼의 터치 도중 표시된 배너가 같은 터치의 클릭으로 닫히지 않게 한다.
         <div className="error" onPointerDown={() => setError(null)}>⚠ {error}</div>
@@ -1916,10 +1918,16 @@ export default function App() {
               {!notesLoading && !notesIssue && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
               {searchResults
                 ? searchResults.map(renderSelectableMemo)
-                : sortedNoteGroups.map((group, index) => (
-                  <section key={index} className="timeline-group">
-                    <h2 className="timeline-date-header">{group.header}</h2>
-                    {group.items.map(renderSelectableMemo)}
+                : sortedNoteGroups.map(({ key, day, items }) => (
+                  <section key={key} className="journal-day">
+                    <h2 className="journal-date" aria-label={day?.toLocaleDateString('ko', { dateStyle: 'full' }) ?? '날짜 없음'}>
+                      {day ? <>
+                        <span>{day.getMonth() + 1}월</span>
+                        <strong>{day.getDate()}</strong>
+                        <span>{day.toLocaleDateString('ko', { weekday: 'short' })}</span>
+                      </> : <span>날짜 없음</span>}
+                    </h2>
+                    <div className="journal-entries">{items.map(renderSelectableMemo)}</div>
                   </section>
                 ))}
               {searchResults?.length === 0 && notes.length > 0 && <p className="muted">검색 결과가 없어요.</p>}
