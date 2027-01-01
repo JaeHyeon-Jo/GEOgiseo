@@ -157,16 +157,17 @@ class NativeMapVC: UIViewController, MKMapViewDelegate {
         updateFadeMask()
     }
 
-    /// 임베드 지도의 위(상태바)·아래(탭바 쪽) 가장자리를 투명하게 녹여 아래 웹 배경과 자연스럽게 잇는다.
+    /// 임베드 지도의 위·아래 가장자리를 웹 배경과 자연스럽게 잇는다.
     private func updateFadeMask() {
         let h = view.bounds.height
         guard h > 0 else { return }
         let mask = fadeMask ?? CAGradientLayer()
-        let topFade = min(view.window?.safeAreaInsets.top ?? 0, h / 3) + 12
+        let topFade = min(view.safeAreaInsets.top + 12, h / 3)
+        let bottomFade = min(embedFadeBottom, h / 3)
         let opaque = UIColor.black.cgColor, clear = UIColor.clear.cgColor
         mask.colors = [UIColor.black.withAlphaComponent(0.15).cgColor, opaque, opaque, clear]
         mask.locations = [0, NSNumber(value: Double(topFade / h)),
-                          NSNumber(value: Double((h - embedFadeBottom) / h)), 1]
+                          NSNumber(value: Double((h - bottomFade) / h)), 1]
         CATransaction.begin()
         CATransaction.setDisableActions(true)  // 프레임 변경 시 마스크가 애니메이션되며 깜빡이지 않게
         mask.frame = view.bounds

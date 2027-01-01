@@ -23,8 +23,8 @@ import { ReadingTab } from './ReadingTab.js';
 import { loadPlaces, cachePlaces, restorePlaces, persistPlaces, type FavoritePlace } from './places.js';
 
 // ── Types ─────────────────────────────────────────────────
-type Tab = 'tasks' | 'new' | 'map' | 'notes' | 'settings';
-type DocumentView = 'memos' | 'reading' | 'company';
+type Tab = 'tasks' | 'new' | 'notes' | 'settings';
+type DocumentView = 'memos' | 'reading' | 'map' | 'company';
 type FolderSource = { kind: 'folder'; vault: Vault; name: string };
 type Source = { kind: 'none' } | FolderSource;
 type PendingDeletion = { note: LocationNote; source: Source };
@@ -362,16 +362,6 @@ function IconCompose() {
   );
 }
 
-function IconMap() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-      <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/>
-      <line x1="8" y1="2" x2="8" y2="18"/>
-      <line x1="16" y1="6" x2="16" y2="22"/>
-    </svg>
-  );
-}
-
 function IconNote() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -583,20 +573,21 @@ function periodBuckets(times: number[]): PeriodBucket[] {
   return [...byKey.values()].sort((a, b) => a.start - b.start);
 }
 
-// ── MapPane (지도 탭 — 네이티브 지도를 탭 영역에 임베드) ──
+// ── 문서 속 지도 보기 ──────────────────────────────────────
 interface MapPaneProps {
   markers: NativeMapMarker[];
   /** 위에 웹 오버레이(편집기/시트)가 떠 있으면 false — 네이티브 지도는 웹뷰 위라 가린다. */
   active: boolean;
   center: LatLng;
   onSilentLocate: () => void;
+  navigation: React.ReactNode;
   /** 지도 아래(탭바 위)에 붙는 웹 UI — 네이티브 지도는 이 위까지만 그린다. */
   footer?: React.ReactNode;
 }
 
-function MapPane({ markers, active, center, onSilentLocate, footer }: MapPaneProps) {
+function MapPane({ markers, active, center, onSilentLocate, navigation, footer }: MapPaneProps) {
   const slotRef = useRef<HTMLDivElement>(null);
-  const footerRef = useRef<HTMLDivElement>(null);
+  const supported = Capacitor.getPlatform() === 'ios';
   const markersRef = useRef(markers);
   markersRef.current = markers;
   const centerRef = useRef(center);
@@ -604,6 +595,7 @@ function MapPane({ markers, active, center, onSilentLocate, footer }: MapPanePro
 
   // 탭 진입 시 즉시 + 30초마다 조용히 위치 갱신
   useEffect(() => {
+    if (!supported) return;
     onSilentLocate();
     const id = setInterval(onSilentLocate, 30_000);
     return () => clearInterval(id);
@@ -612,20 +604,18 @@ function MapPane({ markers, active, center, onSilentLocate, footer }: MapPanePro
   // 슬롯 영역에 맞춰 네이티브 지도를 띄우고, 비활성/탭 이탈 시 숨긴다(상태는 네이티브에 유지).
   useEffect(() => {
     const el = slotRef.current;
-    if (!active || !el) return;
+    if (!supported || !active || !el) return;
     let first = true;
+    let disposed = false;
     const sync = () => {
-      // 화면 맨 위부터 하단 탭바 바로 위까지 꽉 채운다 — 네이티브 지도는 웹뷰 위라 탭바를 덮으면 안 됨.
-      // 가장자리는 네이티브에서 페이드 처리돼 아래 배경과 자연스럽게 이어진다.
-      // 하단 필터 바가 있으면 그 위까지만 (웹 UI가 지도에 가리지 않게)
+      // 헤더와 이동 버튼은 웹에 남으므로 네이티브 지도는 슬롯 안에만 그린다.
       const r = el.getBoundingClientRect();
-      const footerTop = footerRef.current?.getBoundingClientRect().top;
       const navTop = document.querySelector('.bottom-nav')?.getBoundingClientRect().top;
-      const bottom = footerTop != null ? footerTop : navTop != null ? navTop - 4 : r.bottom;
+      const bottom = Math.min(r.bottom, navTop === undefined ? r.bottom : navTop - 4);
       const { lat, lng } = centerRef.current;
-      NativeMap.embed({ x: 0, y: 0, width: window.innerWidth, height: Math.max(0, bottom), lat, lng })
+      NativeMap.embed({ x: r.left, y: r.top, width: r.width, height: Math.max(0, bottom - r.top), lat, lng })
         .then(() => {
-          if (!first) return;
+          if (!first || disposed) return;
           first = false;
           return NativeMap.setEmbedMarkers({ markers: markersRef.current });
         })
@@ -634,8 +624,11 @@ function MapPane({ markers, active, center, onSilentLocate, footer }: MapPanePro
     sync();
     const ro = new ResizeObserver(sync);
     ro.observe(el);
+    window.addEventListener('resize', sync);
     return () => {
+      disposed = true;
       ro.disconnect();
+      window.removeEventListener('resize', sync);
       NativeMap.hideEmbed().catch(() => {});
     };
   }, [active]);
@@ -644,13 +637,17 @@ function MapPane({ markers, active, center, onSilentLocate, footer }: MapPanePro
   const mounted = useRef(false);
   useEffect(() => {
     if (!mounted.current) { mounted.current = true; return; }
-    if (active) NativeMap.setEmbedMarkers({ markers }).catch(() => {});
+    if (active && supported) NativeMap.setEmbedMarkers({ markers }).catch(() => {});
   }, [markers]);
 
   return (
     <div className="tab-pane map-pane">
-      <div className="map-slot" ref={slotRef} />
-      {footer && <div className="map-footer" ref={footerRef}>{footer}</div>}
+      <div className="tab-header"><strong>문서</strong></div>
+      {navigation}
+      <div className="map-slot" ref={slotRef}>
+        {!supported && <p className="muted" role="status">지도는 iPhone 앱에서 볼 수 있어요.</p>}
+      </div>
+      {supported && footer && <div className="map-footer">{footer}</div>}
     </div>
   );
 }
@@ -1441,7 +1438,7 @@ export default function App() {
   // 노트가 바뀌어 구간이 사라지면 전체로 되돌린다
   const mapPeriod = mapBuckets.find((b) => b.key === mapPeriodKey) ?? null;
 
-  // 지도 탭 핀 — 반경 안 노트는 개별 핀 대신 장소로 흡수해 개수만 표시.
+  // 지도 핀 — 반경 안 노트는 개별 핀 대신 장소로 흡수해 개수만 표시.
   // 노트 핀은 콜아웃용 미리보기(첫 줄/나머지)와 시간·장소를 함께 보낸다.
   // 기간 필터가 있으면 그 구간 노트만 핀/개수에 반영한다 (장소 핀은 항상 표시).
   const mapMarkers = useMemo<NativeMapMarker[]>(() => {
@@ -1501,12 +1498,14 @@ export default function App() {
     const sorted = [...notes].sort(
       (a, b) => new Date(b.capturedAt ?? 0).getTime() - new Date(a.capturedAt ?? 0).getTime()
     );
-    const groups: { header: string; items: LocationNote[] }[] = [];
-    let lastHeader = '';
+    const groups: { key: string; day: Date | null; items: LocationNote[] }[] = [];
     for (const n of sorted) {
-      const h = fmtDateHeader(n.capturedAt);
-      if (h !== lastHeader) { groups.push({ header: h, items: [] }); lastHeader = h; }
-      groups[groups.length - 1]?.items.push(n);
+      const parsed = n.capturedAt ? new Date(n.capturedAt) : null;
+      const day = parsed && Number.isFinite(parsed.getTime()) ? parsed : null;
+      const key = day?.toDateString() ?? 'undated';
+      const previous = groups.at(-1);
+      if (previous?.key === key) previous.items.push(n);
+      else groups.push({ key, day, items: [n] });
     }
     return groups;
   }, [notes]);
@@ -1624,7 +1623,7 @@ export default function App() {
   }, [favoritePlaces, myLocation]);
 
   // ── Render ────────────────────────────────────────────
-  const indicatorIndex = tab === 'new' ? 0 : tab === 'notes' ? 1 : tab === 'tasks' ? 2 : tab === 'map' ? 3 : 4;
+  const indicatorIndex = tab === 'new' ? 0 : tab === 'notes' ? 1 : tab === 'tasks' ? 2 : 3;
   const isEditingExistingPlace = placeForm ? favoritePlaces.some((p) => p.id === placeForm.id) : false;
   const readingMemo = existingMode === 'read';
   const companySaveButton = companyExportSupported && (
@@ -1673,7 +1672,7 @@ export default function App() {
       </SwipeToDelete>
     );
   };
-  const documentViews: [DocumentView, string][] = [['memos', '최근 메모'], ['reading', '위클리·문서']];
+  const documentViews: [DocumentView, string][] = [['memos', '최근 메모'], ['map', '지도'], ['reading', '위클리·문서']];
   if (companyExportSupported) documentViews.push(['company', '회사 저장 이력']);
   const documentNavigation = (
     <div className="note-view-controls">
@@ -1758,7 +1757,7 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div className="app" data-tab={tab}>
       {error && (
         // 저장 버튼의 터치 도중 표시된 배너가 같은 터치의 클릭으로 닫히지 않게 한다.
         <div className="error" onPointerDown={() => setError(null)}>⚠ {error}</div>
@@ -1839,9 +1838,9 @@ export default function App() {
 
       <TaskTab active={tab === 'tasks'} viewport={sheetOverlayStyle} />
 
-      {/* ── 지도 탭 ── */}
-      {tab === 'map' && (
+      {tab === 'notes' && documentView === 'map' && (
         <MapPane
+          navigation={documentNavigation}
           markers={mapMarkers}
           active={!draft && !placeForm && !locSheet}
           center={myLocation ?? queryPoint ?? SEOUL}
@@ -1882,7 +1881,7 @@ export default function App() {
         />
       )}
 
-      {tab === 'notes' && (
+      {tab === 'notes' && documentView !== 'map' && (
         documentView === 'reading' ? <ReadingTab navigation={documentNavigation} /> :
         documentView === 'company' ? (
           <CompanyFileHistory
@@ -1919,10 +1918,16 @@ export default function App() {
               {!notesLoading && !notesIssue && !notes.length && <p className="muted">저장한 메모가 없어요.</p>}
               {searchResults
                 ? searchResults.map(renderSelectableMemo)
-                : sortedNoteGroups.map((group, index) => (
-                  <section key={index} className="timeline-group">
-                    <h2 className="timeline-date-header">{group.header}</h2>
-                    {group.items.map(renderSelectableMemo)}
+                : sortedNoteGroups.map(({ key, day, items }) => (
+                  <section key={key} className="journal-day">
+                    <h2 className="journal-date" aria-label={day?.toLocaleDateString('ko', { dateStyle: 'full' }) ?? '날짜 없음'}>
+                      {day ? <>
+                        <span>{day.getMonth() + 1}월</span>
+                        <strong>{day.getDate()}</strong>
+                        <span>{day.toLocaleDateString('ko', { weekday: 'short' })}</span>
+                      </> : <span>날짜 없음</span>}
+                    </h2>
+                    <div className="journal-entries">{items.map(renderSelectableMemo)}</div>
                   </section>
                 ))}
               {searchResults?.length === 0 && notes.length > 0 && <p className="muted">검색 결과가 없어요.</p>}
@@ -2315,10 +2320,6 @@ export default function App() {
                 <circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" />
               </svg>
               <span>할 일</span>
-            </button>
-            <button className={`nav-item${tab === 'map' ? ' active' : ''}`} onClick={() => setTab('map')}>
-              <IconMap />
-              <span>지도</span>
             </button>
             <button className={`nav-item${tab === 'settings' ? ' active' : ''}`} onClick={() => setTab('settings')}>
               <IconSettings />

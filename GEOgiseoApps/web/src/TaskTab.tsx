@@ -6,7 +6,7 @@ import { pendingReminder, reminders, syncTasks, type ReminderList, type Conflict
 import { isVaultSupported } from './vault.js';
 import { DPlusDayToday, PerformedIntervals } from './DPlusDayToday.js';
 import { importDPlusDay } from './dplusday-transfer.js';
-import type { DPlusDayActivity } from './dplusday-preview.js';
+import { daysBetween, performedIntervals, type DPlusDayActivity } from './dplusday-preview.js';
 import { repeatLabel, taskSchedule, TaskRepeatEditor } from './TaskRepeatEditor.js';
 import { taskHolidays } from './task-holidays.js';
 
@@ -14,6 +14,7 @@ const ios = Capacitor.getPlatform() === 'ios';
 const filters = ['진행 중', '오늘', '완료', '파일'] as const;
 type Filter = typeof filters[number];
 type Editor = { file?: TaskFile; card: TaskCard };
+const dayHeading = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'long', timeZone: 'UTC' });
 
 function localDay() {
   const date = new Date();
@@ -29,6 +30,33 @@ export function dayLabel(due: string, today: string) {
 export function todayTask(card: TaskCard, today: string) {
   const due = taskSchedule(card).due;
   return card.status !== '완료' && (card.status === '오늘' || (!!due && due <= today));
+}
+
+function RepeatSummary({ card, due, today }: { card: TaskCard; due: string; today: string }) {
+  const records = card.repeat!.records;
+  const intervals = performedIntervals(records, today).slice(-8);
+  const max = Math.max(1, ...intervals.map(item => item.days));
+  const last = records.filter(day => day <= today).at(-1);
+  const remaining = due ? daysBetween(today, due) : undefined;
+  const dueLabel = remaining === undefined ? '예정일 없음' : remaining < 0 ? `${-remaining}일 지남` :
+    remaining === 0 ? '오늘' : `${remaining}일 후`;
+  const since = last && daysBetween(last, today);
+  return <span className="task-repeat-summary">
+    <span className="task-repeat-dates">
+      <span><small>다음 차례</small><strong className={remaining !== undefined && remaining < 0 ? 'task-due' : ''}>{dueLabel}</strong>
+        {due && <time dateTime={due}>{due.slice(5).replace('-', '/')}</time>}
+      </span>
+      <span><small>마지막 수행</small><strong>{!last ? '첫 기록 대기' : since === 0 ? '오늘' : `${since}일 전`}</strong>
+        {last && <time dateTime={last}>{last.slice(5).replace('-', '/')}</time>}
+      </span>
+    </span>
+    {!!intervals.length && <span className="task-repeat-trend">
+      <span className="task-repeat-bars" aria-hidden="true">
+        {intervals.map(({ end, days }) => <span key={end} style={{ height: `${Math.max(14, days / max * 100)}%` }} />)}
+      </span>
+      <small>최근 수행 간격 {intervals.at(-1)!.days}일</small>
+    </span>}
+  </span>;
 }
 
 export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSProperties }) {
@@ -273,7 +301,11 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
   const reload = (resolution?: Resolution) => void run('폴더 읽는 중…', () => refresh(folder!, resolution));
 
   return <section className="tab-pane tasks">
-    <div className="tab-header"><strong>할 일</strong>
+    <div className="tab-header task-heading">
+      <div>
+        {filter === '오늘' && <p>{dayHeading.format(new Date(today + 'T00:00:00Z'))}</p>}
+        <h1>{filter === '오늘' ? '오늘 할 일' : '할 일'}</h1>
+      </div>
       {folder && <button className="task-add" disabled={!!busy} onClick={() => edit()}>＋ 새 할 일</button>}
     </div>
     {!folder ? <div className="reader-scroll">
@@ -341,7 +373,6 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
         })}
         {skipped > 0 && <p className="task-info">읽을 수 없거나 카드 형식이 다른 파일 {skipped}개를 건너뛰었어요.</p>}
         {filter === '파일' && <p className="task-info">상태가 없는 Markdown 파일이에요. 선택한 뒤 저장하면 할 일이 돼요.</p>}
-        {filter === '오늘' && <p className="task-info">오늘로 정한 일과 기한이 오늘이거나 지난 일이에요.</p>}
         {!shown.length && !busy && <p className="task-empty">{filter === '진행 중' ? '진행 중인 할 일이 없어요.' :
           filter === '파일' ? '전환할 파일이 없어요.' : filter === '오늘' ? '오늘 처리할 일이 없어요.' : '완료한 일이 없어요.'}</p>}
         {shown.map(({ file, schedule }) => {
@@ -350,7 +381,9 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
           const last = card.repeat?.records.at(-1) ?? card.dplus?.records?.at(-1);
           const recordToday = !!card.repeat && !done;
           const checkLabel = recordToday ? ' 오늘 수행' : done ? ' 다시 열기' : ' 완료';
-          return <article className="task-card" key={file.path}>
+          const showRepeat = !!card.repeat && !candidate && !done;
+          return <article className={`task-card${showRepeat ? ' task-card-repeat' : ''}`}
+            data-due={schedule.due && schedule.due <= today && !done ? 'now' : undefined} key={file.path}>
             {!candidate && <button className="task-check" aria-label={card.title + checkLabel} title={checkLabel.trim()}
               disabled={!!busy || (recordToday && !!last && last >= today)}
               onClick={() => recordToday ? save({ file, card }, localDay()) :
@@ -361,17 +394,18 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
               <b>{card.title}</b>
               {candidate ? <small>{file.path}</small> : <small>
                 <span className="task-state">{card.status}</span>
-                {schedule.due && <span className={!done && schedule.due <= today ? 'task-due' : ''}>
+                {schedule.due && !showRepeat && <span className={!done && schedule.due <= today ? 'task-due' : ''}>
                   {schedule.due}{!done && ' · ' + dayLabel(schedule.due, today)}</span>}
                 {schedule.notice && <span className="task-due">{schedule.notice}</span>}
                 {card.repeat && <span>{repeatLabel(card.repeat.rule)}</span>}
                 {card.repeatLink && <span>{card.synced ? '반복 미리 알림' : '반복 미리 알림 연결 대기'}</span>}
-                {last && <span>{last === today ? '오늘 수행함' : '최근 수행 ' + last}</span>}
+                {last && (!showRepeat || last === today) && <span>{last === today ? '오늘 수행함' : '최근 수행 ' + last}</span>}
                 {card.person && <span>{card.person}</span>}
                 {card.url && <span>링크 있음</span>}
                 {file.fileOnly && !card.repeat && <span>파일 전용</span>}
                 {!file.fileOnly && card.synced && <span>{pendingReminder(card) ? '동기화 대기' : '미리 알림'}</span>}
               </small>}
+              {showRepeat && <RepeatSummary card={card} due={schedule.due} today={today} />}
               {card.body.trim() && <span className="task-preview">{card.body.trim().slice(0, 140)}</span>}
             </button>
           </article>;
