@@ -231,7 +231,8 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
             {card.repeatLink ? <p>반복 미리 알림 · {folder!.pair!.list.title}</p> : <>
               {card.dplus && <label className="task-handoff">
                 <input type="checkbox" checked={handoffReady} onChange={e => setHandoffReady(e.target.checked)} />
-                <span>모든 기기에서 D+Day의 미리 알림 접근을 끄고, 기존 항목을 확인했어요.</span>
+                <span>{card.dplus.activityId ? '모든 기기에서 D+Day의 미리 알림 접근을 끄고, 기존 항목을 확인했어요.' :
+                  'D+Day의 미리 알림 접근을 끄고, 이 활동에 남은 기존 알림이 없음을 확인했어요.'}</span>
               </label>}
               {card.dplus && <p className="task-info">같은 계정의 기존 항목을 찾으면 이어받아요. 식별자가 없는 예전 JSON은 미리 알림에서 중복 항목을 먼저 확인해 주세요.</p>}
               <button type="button" className="link" disabled={!card.title.trim() || (card.dplus !== undefined && !handoffReady)} onClick={() => {
@@ -375,7 +376,8 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
             </button>
           </article>;
         })}
-        <DPlusDayToday today={today} active={filter === '오늘'} onImport={transferActivities} importing={!!busy} />
+        <DPlusDayToday today={today} active={filter === '오늘'} onImport={transferActivities} importing={!!busy}
+          importedKeys={new Set(files.flatMap(file => file.card.dplus ? [file.card.dplus.key] : []))} />
       </div>
     </>}
   </section>;

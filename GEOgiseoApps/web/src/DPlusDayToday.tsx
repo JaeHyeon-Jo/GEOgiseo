@@ -44,11 +44,12 @@ export function PerformedIntervals({ records, today }: { records: string[]; toda
   </details>;
 }
 
-export function DPlusDayToday({ today, active, importing, onImport }: {
+export function DPlusDayToday({ today, active, importing, onImport, importedKeys }: {
   today: string;
   active: boolean;
   importing?: boolean;
   onImport?: (activities: DPlusDayActivity[]) => void;
+  importedKeys?: ReadonlySet<string>;
 }) {
   const [bookmark, setBookmark] = useState(() => native ? localStorage.getItem(bookmarkKey) : null);
   const [preview, setPreview] = useState<ReturnType<typeof parseDPlusDay>>();
@@ -102,9 +103,10 @@ export function DPlusDayToday({ today, active, importing, onImport }: {
   }, [active, bookmark]);
 
   if (!active) return null;
-  const groups = preview && groupDPlusDay(preview.activities, today);
+  const available = preview?.activities.filter(activity => !importedKeys?.has(activity.transfer.origin.key)) ?? [];
+  const groups = preview && groupDPlusDay(available, today);
   const mainGroups = groups && Object.entries(groups).filter(([name, items]) => name !== '다른 활동' && items.length);
-  const transfer = preview?.activities.filter(activity => selected.includes(activity.id)) ?? [];
+  const transfer = available.filter(activity => selected.includes(activity.id));
 
   return <section className="dplus-today" aria-label="D+Day 활동">
     <div className="dplus-heading">
@@ -132,13 +134,13 @@ export function DPlusDayToday({ today, active, importing, onImport }: {
     {preview?.savedAt && <p className="dplus-source">D+Day 저장 {dateTime.format(preview.savedAt)}</p>}
     {busy && <p role="status">D+Day 활동 읽는 중…</p>}
     {error && <p className="task-error" role="alert">{error}{preview && ' 마지막으로 읽은 내용을 표시해요.'}</p>}
-    {preview && preview.activities.length === 0 && <p>표시할 D+Day 활동이 없어요.</p>}
-    {onImport && !!preview?.activities.length && <details className="dplus-migrate">
+    {preview && !available.length && <p>{preview.activities.length ? '모든 활동을 Todo로 가져왔어요.' : '표시할 D+Day 활동이 없어요.'}</p>}
+    {onImport && !!available.length && <details className="dplus-migrate">
       <summary>Todo로 이관</summary>
       <p>선택한 활동의 규칙과 수행 기록을 할 일 폴더에 복사해요. 미리 알림 연결은 카드에서 따로 시작해요.</p>
       <fieldset disabled={busy || importing}>
-        <button type="button" className="link" onClick={() => setSelected(preview.activities.map(activity => activity.id))}>모두 선택</button>
-        {preview.activities.map(activity => <label key={activity.id}>
+        <button type="button" className="link" onClick={() => setSelected(available.map(activity => activity.id))}>모두 선택</button>
+        {available.map(activity => <label key={activity.id}>
           <input type="checkbox" checked={selected.includes(activity.id)} onChange={e => setSelected(e.target.checked
             ? [...selected, activity.id] : selected.filter(id => id !== activity.id))} />
           <span>{activity.name} · {activity.records.length}회</span>
