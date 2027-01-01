@@ -20,6 +20,22 @@ export interface ReminderRef {
   externalId: string;
 }
 
+export interface RepeatReminderLink {
+  listId: string;
+  sourceId: string;
+  handledCompletion?: string;
+}
+
+export interface DPlusDayOrigin {
+  key: string;
+  activityId?: string;
+  occurrenceId?: string;
+  itemId?: string;
+  needsReview?: boolean;
+  records?: string[];
+  tags?: string[];
+}
+
 export interface TaskCard {
   id: string;
   title: string;
@@ -29,7 +45,31 @@ export interface TaskCard {
   body: string;
   url: string;
   repeat?: TaskRecurrence;
+  repeatLink?: RepeatReminderLink;
+  dplus?: DPlusDayOrigin;
   synced?: Omit<ReminderFields, 'url'> & { url?: string; ref?: ReminderRef };
+}
+
+function checkRepeatLink(value: RepeatReminderLink): RepeatReminderLink {
+  if (!value || typeof value.listId !== 'string' || !value.listId ||
+      typeof value.sourceId !== 'string' || !value.sourceId ||
+      (value.handledCompletion !== undefined && typeof value.handledCompletion !== 'string')) {
+    throw new Error('반복 미리 알림 연결 정보를 확인해 주세요.');
+  }
+  return { listId: value.listId, sourceId: value.sourceId, ...(value.handledCompletion ? { handledCompletion: value.handledCompletion } : {}) };
+}
+
+function checkDPlusDayOrigin(value: DPlusDayOrigin): DPlusDayOrigin {
+  if (!value || typeof value.key !== 'string' || !value.key ||
+      [value.activityId, value.occurrenceId, value.itemId].some(id => id !== undefined && (typeof id !== 'string' || !id)) ||
+      (value.needsReview !== undefined && typeof value.needsReview !== 'boolean') ||
+      (value.tags !== undefined && (!Array.isArray(value.tags) || value.tags.some(tag => typeof tag !== 'string'))) ||
+      (value.records !== undefined && (!Array.isArray(value.records) || value.records.some((day, i) =>
+        typeof day !== 'string' || !day || !validTaskDate(day) || (i > 0 && value.records![i - 1]! >= day))))) {
+    throw new Error('D+Day 이관 정보를 확인해 주세요.');
+  }
+  const { key, activityId, occurrenceId, itemId, needsReview, records, tags } = value;
+  return { key, activityId, occurrenceId, itemId, needsReview, records, tags };
 }
 
 function validReminderURL(value: string): boolean {
@@ -72,7 +112,7 @@ function checkBaseline(value: NonNullable<TaskCard['synced']>) {
 }
 
 /** 상태가 없는 일반 문서는 사용자가 명시적으로 저장하기 전까지 후보로만 다룬다. */
-export function readTask(path: string, content: string): { card: TaskCard; candidate: boolean; fileOnly: boolean } {
+export function readTask(path: string, content: string): { card: TaskCard; candidate: boolean; fileOnly: boolean; externalOwner: boolean } {
   const { fields, body } = split(content);
   function field(key: string, multiline = false) {
     const value = fields[key] ?? '';
@@ -86,18 +126,24 @@ export function readTask(path: string, content: string): { card: TaskCard; candi
   const sync = field('reminder_sync');
   const rawRepeat = field('task_repeat');
   const repeat = rawRepeat ? checkTaskRecurrence(JSON.parse(rawRepeat)) : undefined;
+  const rawLink = field('repeat_link');
+  const repeatLink = rawLink ? checkRepeatLink(JSON.parse(rawLink)) : undefined;
+  const rawOrigin = field('dplus_origin');
+  const dplus = rawOrigin ? checkDPlusDayOrigin(JSON.parse(rawOrigin)) : undefined;
   if (!taskStatuses.includes(status) || !validTaskDate(due)
     || (id && !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
-    || (sync && (!id || candidate))) throw new Error('카드 속성을 확인해 주세요.');
+    || (sync && (!id || candidate)) || (repeatLink && (!repeat || !id || candidate))
+    || (repeat && sync && !repeatLink)) throw new Error('카드 속성을 확인해 주세요.');
   const fallback = path.split('/').pop()!.replace(/\.md$/i, '').normalize('NFC');
   const storedTitle = field('title', true);
   const title = storedTitle.trim() ? storedTitle : fallback.replace(/ \d{4}-\d{6}-\d{3}$/, '') || fallback;
   const url = field('reminder_url');
   if (!validReminderURL(url)) throw new Error('reminder_url 속성을 확인해 주세요.');
   // 반복 활동 및 회사 내보내기 메모는 개인 일반 미리 알림으로 발행하지 않는다.
-  const fileOnly = !!repeat || !!fields.geogiseo_company_note_id || !!fields.반복 || fields.유형 === '반복' ||
-    (!!fields.관리앱 && fields.관리앱 !== '거기서');
-  return { candidate, fileOnly, card: { id, title, status, due, person: field('상대'), body, url, repeat,
+  const externalOwner = !!fields.geogiseo_company_note_id || !!fields.반복 || (fields.유형 === '반복' && !repeat) ||
+    (!!fields.관리앱 && fields.관리앱 !== '거기서' && !(dplus && fields.관리앱 === '거기서 이관'));
+  const fileOnly = !!repeat || !!dplus || externalOwner;
+  return { candidate, fileOnly, externalOwner, card: { id, title, status, due, person: field('상대'), body, url, repeat, repeatLink, dplus,
     synced: sync ? checkBaseline(JSON.parse(sync)) : undefined } };
 }
 
@@ -107,14 +153,17 @@ export function writeTask(original: string, card: TaskCard): string {
   const nl = original.includes('\r\n') ? '\r\n' : '\n';
   const title = card.title;
   if (!title.trim() || !card.id) throw new Error('제목과 작업 ID가 필요해요.');
-  if (card.repeat && card.synced) throw new Error('연결된 미리 알림은 새 반복 카드에서 관리해 주세요.');
+  if (card.repeat && card.synced && !card.repeatLink) throw new Error('연결된 미리 알림은 새 반복 카드에서 관리해 주세요.');
   const changes: Record<string, string> = {
     상태: card.status, title, task_id: card.id, 기한: card.due, 상대: card.person.trim(),
     reminder_url: card.url.trim(), reminder_sync: card.synced ? JSON.stringify(checkBaseline(card.synced)) : '',
     task_repeat: card.repeat ? JSON.stringify(checkTaskRecurrence(card.repeat)) : '',
+    repeat_link: card.repeatLink ? JSON.stringify(checkRepeatLink(card.repeatLink)) : '',
+    dplus_origin: card.dplus ? JSON.stringify(checkDPlusDayOrigin(card.dplus)) : '',
   };
   if (card.repeat) changes.유형 = '반복';
   else if (fields.task_repeat && fields.유형 === '반복') changes.유형 = '';
+  if (card.dplus) changes.관리앱 = '거기서 이관';
   let header = lines;
   for (const [key, value] of Object.entries(changes)) {
     if (value === (fields[key] ?? '')) continue;
@@ -139,10 +188,13 @@ export function writeTask(original: string, card: TaskCard): string {
   const content = bom + '---' + nl + header + '---' + nl +
     (card.body === body ? body : card.body.replace(/\r?\n/g, nl));
   const parsed = readTask('', content);
+  if (card.repeatLink && parsed.externalOwner) throw new Error('다른 앱이나 회사에서 관리하는 카드예요.');
   if (parsed.candidate || parsed.card.id !== card.id || parsed.card.title !== title ||
     parsed.card.status !== card.status || parsed.card.due !== card.due || parsed.card.person !== card.person.trim() ||
     parsed.card.url !== changes.reminder_url || (JSON.stringify(parsed.card.synced) ?? '') !== changes.reminder_sync ||
-    (JSON.stringify(parsed.card.repeat) ?? '') !== changes.task_repeat) {
+    (JSON.stringify(parsed.card.repeat) ?? '') !== changes.task_repeat ||
+    (JSON.stringify(parsed.card.repeatLink) ?? '') !== changes.repeat_link ||
+    (JSON.stringify(parsed.card.dplus) ?? '') !== changes.dplus_origin) {
     throw new Error('카드 속성을 저장할 수 없어요.');
   }
   return content;

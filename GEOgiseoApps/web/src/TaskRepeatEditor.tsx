@@ -59,7 +59,7 @@ export function TaskRepeatEditor({ card, today, change, record }: {
   }
   return <>
     <label>반복<select value={rule?.kind ?? 'none'} onChange={e => choose(e.target.value)}>
-      {!last && <option value="none">없음</option>}
+      {!last && !card.repeatLink && !card.dplus && <option value="none">없음</option>}
       <option value="interval">수행일부터</option>
       <option value="monthly">매월 고정일</option>
     </select></label>
@@ -85,7 +85,7 @@ export function TaskRepeatEditor({ card, today, change, record }: {
     </>}
     {repeat && schedule && <>
       <label>{rule?.kind === 'monthly' ? '기준일' : '다음 예정일'}
-        <input type="date" value={repeat.planFrom} onChange={e => assign({ planFrom: e.target.value })} />
+        <input type="date" value={repeat.planFrom} onChange={e => assign({ planFrom: e.target.value, dueOverride: undefined })} />
       </label>
       {schedule.notice && <p className="task-info">{schedule.notice}</p>}
       {rule?.kind === 'monthly' && schedule.due && <p className="task-info">다음 예정일 {schedule.due}</p>}

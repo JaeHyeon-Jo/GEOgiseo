@@ -3,6 +3,8 @@ import { readTask, type TaskCard } from '@geogiseo/core';
 import { dayLabel, todayTask } from '../src/TaskTab.js';
 import { loadTasks, saveTask, type TaskFolder } from '../src/task-folder.js';
 import { mergeReminder, syncTasks, type ReminderBridge, type RemoteItem } from '../src/task-reminders.js';
+import { parseDPlusDay } from '../src/dplusday-preview.js';
+import { importDPlusDay } from '../src/dplusday-transfer.js';
 
 const base = { title: '준비', completed: false, due: '2026-12-31', url: '' };
 const card: TaskCard = { id: '', title: '준비', status: '답 기다림', body: '[[링크]]', person: '팀', due: base.due, url: '' };
@@ -219,6 +221,68 @@ describe('폴더와 미리 알림', () => {
     expect(todayTask(file.card, '2026-12-31')).toBe(true);
     expect((await run()).errors).toEqual([]);
     expect(api.save).not.toHaveBeenCalled();
+  });
+
+  it('미리 알림 완료 날짜를 먼저 저장하고 실패 후에도 한 번만 기록해 같은 항목을 재사용한다', async () => {
+    const { folder, items, api, docs, run } = fixture();
+    const repeat = { rule: { kind: 'interval', unit: 'day', every: 7 } as const, planFrom: '2026-12-31', records: [] };
+    const file = await saveTask(folder, { ...card, repeat, repeatLink: { listId: list.listId, sourceId: list.sourceId } });
+    const id = file.card.id;
+    expect((await run()).errors).toEqual([]);
+    const remote = items.get(id)!;
+    items.set(id, { ...remote, completed: true, completionAt: '2026-12-31T10:00:00Z', completionDay: '2026-12-31' });
+    vi.mocked(api.save).mockRejectedValueOnce(new Error('저장 실패'));
+    expect((await run()).errors[0]).toContain('저장 실패');
+    expect(readTask(file.path, docs.get(file.path)!).card.repeat?.records).toEqual(['2026-12-31']);
+    const retried = await run();
+    expect(retried.errors).toEqual([]);
+    expect(retried.files[0]?.card.repeat?.records).toEqual(['2026-12-31']);
+    expect(items.get(id)).toMatchObject({ due: '2027-01-07', completed: false });
+    expect(items.size).toBe(1);
+    expect((await run()).errors).toEqual([]);
+    expect(vi.mocked(api.save)).toHaveBeenCalledTimes(3);
+  });
+
+  it('D+Day 이관을 재시도해도 기존 카드를 덮지 않고, 허용한 활동의 기존 알림을 이어받는다', async () => {
+    const { folder, items, api, run } = fixture();
+    const activityId = '12345678-1234-4567-8910-123456789abc';
+    const occurrenceId = '43bb9af6-414d-4ca6-8d04-339f61d421d4';
+    const { activities } = parseDPlusDay(JSON.stringify({
+      format: 'dplusday-drive-sync', version: 4, snapshot: { activities: [
+        { id: activityId, name: '필터 교체', notes: '메모', cycleUnitRaw: 'day', cycleValue: 7,
+          pendingDueDayISO: '2026-12-31', pendingOccurrenceID: occurrenceId, pendingReminderID: 'old',
+          records: [{ dayISO: '2026-12-10' }, { dayISO: '2026-12-24' }] },
+        { id: '126', name: '자유 기록', records: [{ dayISO: '2026-12-10' }] },
+        { id: '127', name: '건강', healthDataIsLocalOnly: true },
+      ] },
+    }));
+    const imported = await importDPlusDay(folder, activities, '2026-12-31');
+    expect(imported.errors).toEqual([]);
+    expect(imported.imported).toBe(2);
+    expect(imported.files[1]?.card.dplus?.records).toEqual(['2026-12-10']);
+    const file = imported.files[0]!;
+    expect(file.card.repeat?.records).toEqual(['2026-12-10', '2026-12-24']);
+    expect(file.card.body).toBe('메모');
+    await saveTask(folder, { ...file.card, body: '이관 뒤 로컬 편집' }, file);
+    const again = await importDPlusDay(folder, activities, '2026-12-31');
+    expect(again.existing).toBe(2);
+    expect(again.files.find(f => f.path === file.path)?.card.body).toBe('이관 뒤 로컬 편집');
+    expect((await run()).errors).toEqual([]);
+    expect(api.save).not.toHaveBeenCalled();
+
+    const current = again.files.find(f => f.path === file.path)!;
+    await saveTask(folder, { ...current.card, repeatLink: { listId: list.listId, sourceId: list.sourceId } }, current);
+    api.adoptDPlusDay = vi.fn(async ({ id }) => {
+      const adopted = reminder('old', { id, title: file.card.title });
+      items.set('old', adopted);
+      return { item: adopted };
+    });
+    expect((await run()).errors).toEqual([]);
+    expect(api.adoptDPlusDay).toHaveBeenCalledWith(expect.objectContaining({ origin: expect.objectContaining({ activityId, occurrenceId }) }));
+    expect((await run()).errors).toEqual([]);
+    expect(api.adoptDPlusDay).toHaveBeenCalledTimes(1);
+    expect(api.save).not.toHaveBeenCalled();
+    expect(items.size).toBe(1);
   });
 
   it('기기 ID가 바뀌어도 외부 ID로 원본을 찾고 삭제한 파일을 되살리지 않는다', async () => {

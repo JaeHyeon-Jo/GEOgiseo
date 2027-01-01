@@ -44,11 +44,17 @@ export function PerformedIntervals({ records, today }: { records: string[]; toda
   </details>;
 }
 
-export function DPlusDayToday({ today, active }: { today: string; active: boolean }) {
+export function DPlusDayToday({ today, active, importing, onImport }: {
+  today: string;
+  active: boolean;
+  importing?: boolean;
+  onImport?: (activities: DPlusDayActivity[]) => void;
+}) {
   const [bookmark, setBookmark] = useState(() => native ? localStorage.getItem(bookmarkKey) : null);
   const [preview, setPreview] = useState<ReturnType<typeof parseDPlusDay>>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
   const inputId = useId();
   const running = useRef(false);
 
@@ -98,6 +104,7 @@ export function DPlusDayToday({ today, active }: { today: string; active: boolea
   if (!active) return null;
   const groups = preview && groupDPlusDay(preview.activities, today);
   const mainGroups = groups && Object.entries(groups).filter(([name, items]) => name !== '다른 활동' && items.length);
+  const transfer = preview?.activities.filter(activity => selected.includes(activity.id)) ?? [];
 
   return <section className="dplus-today" aria-label="D+Day 활동">
     <div className="dplus-heading">
@@ -126,6 +133,21 @@ export function DPlusDayToday({ today, active }: { today: string; active: boolea
     {busy && <p role="status">D+Day 활동 읽는 중…</p>}
     {error && <p className="task-error" role="alert">{error}{preview && ' 마지막으로 읽은 내용을 표시해요.'}</p>}
     {preview && preview.activities.length === 0 && <p>표시할 D+Day 활동이 없어요.</p>}
+    {onImport && !!preview?.activities.length && <details className="dplus-migrate">
+      <summary>Todo로 이관</summary>
+      <p>선택한 활동의 규칙과 수행 기록을 할 일 폴더에 복사해요. 미리 알림 연결은 카드에서 따로 시작해요.</p>
+      <fieldset disabled={busy || importing}>
+        <button type="button" className="link" onClick={() => setSelected(preview.activities.map(activity => activity.id))}>모두 선택</button>
+        {preview.activities.map(activity => <label key={activity.id}>
+          <input type="checkbox" checked={selected.includes(activity.id)} onChange={e => setSelected(e.target.checked
+            ? [...selected, activity.id] : selected.filter(id => id !== activity.id))} />
+          <span>{activity.name} · {activity.records.length}회</span>
+        </label>)}
+        <button type="button" disabled={!transfer.length} onClick={() => onImport(transfer)}>
+          Todo에 {transfer.length}개 복사
+        </button>
+      </fieldset>
+    </details>}
     {mainGroups && mainGroups.map(([name, items]) => <section key={name}>
       <h3>{name}</h3>
       {items.map(activity => <DPlusDayCard key={activity.id} activity={activity} today={today} />)}

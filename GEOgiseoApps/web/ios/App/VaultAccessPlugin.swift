@@ -334,6 +334,7 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
             return
         }
         let keepBoth = call.getBool("keepBoth", false)
+        let exclusive = call.getBool("exclusive", false)
         guard !keepBoth || isMarkdownFilename(path) else {
             call.reject("Markdown(.md) 파일 이름만 사용할 수 있습니다.")
             return
@@ -347,7 +348,11 @@ public class VaultAccessPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
                 defer { if didAccess { folderURL.stopAccessingSecurityScopedResource() } }
 
                 var result: [String: Any] = [:]
-                if keepBoth {
+                if keepBoth && exclusive {
+                    let file = try self.validatedNoteURL(for: path, in: folderURL)
+                    try self.writeMarkdown(content, to: file, keepBoth: true)
+                    result["filename"] = path
+                } else if keepBoth {
                     result["filename"] = try self.writeUniqueNote(content, filename: path, in: folderURL)
                 } else {
                     let fileURL = try self.validatedNoteURL(for: path, in: folderURL)

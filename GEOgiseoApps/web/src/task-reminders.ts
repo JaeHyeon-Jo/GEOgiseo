@@ -1,6 +1,8 @@
 import { registerPlugin } from '@capacitor/core';
-import { checkReminder, type ReminderFields, type ReminderRef, type TaskCard } from '@geogiseo/core';
+import { checkReminder, nextRepeatOccurrence, recordTaskPerformance, type DPlusDayOrigin, type ReminderFields,
+  type ReminderRef, type TaskCard } from '@geogiseo/core';
 import { saveTask, type TaskFile, type TaskFolder } from './task-folder.js';
+import { taskHolidays } from './task-holidays.js';
 
 export interface ReminderList {
   listId: string;
@@ -22,12 +24,15 @@ export interface RemoteItem extends ReminderFields {
   itemId: string;
   externalId: string;
   unsupported?: boolean;
+  completionDay?: string;
+  completionAt?: string;
 }
 
 export interface ReminderBridge {
   lists(): Promise<{ lists: ReminderList[] }>;
   read(options: ReminderList): Promise<{ items: RemoteItem[] }>;
-  save(options: ReminderList & { id: string; expected?: RemoteItem; value: ReminderFields }): Promise<RemoteItem>;
+  save(options: ReminderList & { id: string; expected?: RemoteItem; value: ReminderFields; recurring?: boolean }): Promise<RemoteItem>;
+  adoptDPlusDay?(options: ReminderList & { id: string; origin: DPlusDayOrigin }): Promise<{ item: RemoteItem | null }>;
 }
 
 export const reminders = registerPlugin<ReminderBridge & {
@@ -102,6 +107,71 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+function currentDay() {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
+
+async function syncRepeat(folder: TaskFolder, original: TaskFile, initial: RemoteItem | undefined, list: ReminderList,
+  api: ReminderBridge, persist: (file: TaskFile) => void, prefer?: Resolution['prefer']) {
+  let file = original;
+  let card = file.card;
+  const link = card.repeatLink!;
+  if (link.listId !== list.listId || link.sourceId !== list.sourceId) throw new Error('다른 목록에 연결된 반복 카드예요.');
+  let remote = initial;
+  if (!remote && card.synced) throw new Error('연결한 반복 미리 알림을 찾을 수 없어요.');
+  if (remote?.unsupported) throw new Error('이 미리 알림의 반복 또는 연결 형식을 확인해 주세요.');
+  const due = nextRepeatOccurrence(card.repeat!, taskHolidays).due;
+  if (!due && card.status !== '완료') {
+    if (remote) throw new Error('다음 예정일을 확인한 후 미리 알림을 갱신해 주세요.');
+    return undefined;
+  }
+  if (!remote && card.status === '완료') return undefined;
+  if (!remote && card.dplus?.activityId) {
+    if (!api.adoptDPlusDay) throw new Error('D+Day 미리 알림을 확인할 수 없어요.');
+    remote = (await api.adoptDPlusDay({ ...list, id: card.id, origin: card.dplus })).item ?? undefined;
+  }
+  // This must land on disk before reopening the Apple reminder. The completion timestamp
+  // lets a retry resume after either write without recording another performance.
+  const completion = remote?.completed && card.status !== '완료' && !card.synced?.completed && remote;
+  if (completion) {
+    const { completionAt, completionDay } = completion;
+    if (!completionAt || !completionDay) throw new Error('미리 알림의 완료 날짜를 확인해 주세요.');
+    if (link.handledCompletion !== completionAt) {
+      const previous = card.repeat!;
+      let repeat = previous;
+      if (!previous.records.includes(completionDay)) {
+        if (completionDay < (previous.records.at(-1) ?? '')) {
+          repeat = { ...previous, records: [...previous.records, completionDay].sort() };
+        } else repeat = recordTaskPerformance(previous, completionDay, currentDay(), taskHolidays);
+      }
+      file = await saveTask(folder, {
+        ...card, repeat, repeatLink: { ...link, handledCompletion: completionAt },
+        status: card.status === '오늘' ? '새로 들어옴' : card.status,
+      }, file);
+      card = file.card;
+      persist(file);
+    }
+  }
+
+  const plan = nextRepeatOccurrence(card.repeat!, taskHolidays);
+  if (!plan.due && card.status !== '완료') throw new Error('다음 회차의 공휴일 자료를 확인해 주세요.');
+  const base = card.synced ?? (remote ? checkReminder(remote) : undefined);
+  const desired = { ...card, due: plan.due || remote?.due || '', synced: base };
+  const value = mergeReminder(desired, remote && {
+    ...remote, completed: base?.completed ?? false,
+    due: completion || !remote.due ? base?.due ?? desired.due : remote.due,
+  }, prefer);
+  const saved = remote && same(value, remote) ? remote :
+    await api.save({ ...list, id: card.id, expected: remote, value, recurring: true });
+  if (!same(value, saved)) throw new Error('반복 미리 알림 저장 결과를 확인해 주세요.');
+  const ref = reference(list, saved);
+  const repeat = plan.due && value.due !== plan.due ? { ...card.repeat!, dueOverride: value.due } : card.repeat;
+  file = await saveTask(folder, { ...card, title: value.title, url: value.url, repeat, synced: { ...value, ref } }, file);
+  persist(file);
+  return ref;
+}
+
 export async function syncTasks(folder: TaskFolder, files: TaskFile[], resolution?: Resolution, api: ReminderBridge = reminders) {
   const pair = folder.pair;
   const updated = [...files];
@@ -145,7 +215,7 @@ export async function syncTasks(folder: TaskFolder, files: TaskFile[], resolutio
   }
 
   for (const [index, file] of files.entries()) {
-    if (file.candidate || file.fileOnly || file.path.includes('/')) continue;
+    if (file.candidate || file.externalOwner || (file.fileOnly && !file.card.repeatLink) || file.path.includes('/')) continue;
     let { card } = file;
     const found = claims.get(card.id) ?? [];
     const remote = found[0];
@@ -157,7 +227,13 @@ export async function syncTasks(folder: TaskFolder, files: TaskFile[], resolutio
       if (known[card.id] && !card.synced) throw new Error('파일의 연결 정보가 사라졌어요.');
       if (remote?.unsupported) throw new Error('반복 또는 지원하지 않는 기한 형식이에요.');
       const choice = resolution && resolution.path === file.path && resolution.content === file.content &&
-        remote && resolution.remote.itemId === remote.itemId && same(remote, resolution.remote) ? resolution.prefer : undefined;
+        remote && resolution.remote.itemId === remote.itemId && remote.completionAt === resolution.remote.completionAt &&
+        same(remote, resolution.remote) ? resolution.prefer : undefined;
+      if (card.repeatLink) {
+        const ref = await syncRepeat(folder, file, remote, list, api, saved => { updated[index] = saved; }, choice);
+        if (ref) { known[card.id] = ref; count++; }
+        continue;
+      }
       const value = mergeReminder(card, remote, choice);
       // 옵시디언에서 만든 파일에도 ID를 먼저 저장한다. 재시도 시 같은 연결 표식을 찾는다.
       if (!card.id) {
@@ -178,7 +254,7 @@ export async function syncTasks(folder: TaskFolder, files: TaskFile[], resolutio
       known[card.id] = ref;
       count++;
     } catch (e) {
-      if (e instanceof ConflictError && remote) conflicts.push({ path: file.path, content: file.content, remote });
+      if (e instanceof ConflictError && remote) conflicts.push({ path: file.path, content: updated[index]!.content, remote });
       else errors.push(file.path + ' · ' + message(e));
     }
   }

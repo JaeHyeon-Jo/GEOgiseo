@@ -11,13 +11,14 @@ export interface TaskFolder {
   rememberPair?(pair: ReminderPair): void;
   name: string;
   read(): Promise<{ documents: ReadingDocument[]; skipped: number }>;
-  create(path: string, content: string): Promise<string>;
+  create(path: string, content: string, exclusive?: boolean): Promise<string>;
   replace(path: string, expected: string, content: string): Promise<void>;
 }
 
 export interface TaskFile extends ReadingDocument {
   candidate: boolean;
   fileOnly: boolean;
+  externalOwner: boolean;
   card: TaskCard;
 }
 
@@ -41,11 +42,11 @@ function taskId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
-export async function saveTask(folder: TaskFolder, card: TaskCard, base?: TaskFile): Promise<TaskFile> {
+export async function saveTask(folder: TaskFolder, card: TaskCard, base?: TaskFile, fixedPath?: string): Promise<TaskFile> {
   const content = writeTask(base?.content ?? '', { ...card, id: card.id || taskId() });
   if (new Blob([content]).size > 5 * 1024 * 1024) throw new Error('파일은 5MB까지 저장할 수 있어요.');
   if (base && base.content !== content) await folder.replace(base.path, base.content, content);
-  const path = base?.path ?? await folder.create(cardFilename(card.title, new Date(), true), content);
+  const path = base?.path ?? await folder.create(fixedPath ?? cardFilename(card.title, new Date(), true), content, !!fixedPath);
   return { path, content, ...readTask(path, content) };
 }
 
@@ -73,8 +74,8 @@ function nativeFolder(name: string, initial: string, pair?: ReminderPair): TaskF
       const result = await VaultAccess.replaceTask({ bookmark, path, expected, content });
       remember(result.bookmark);
     },
-    async create(path, content) {
-      const result = await VaultAccess.writeNote({ bookmark, path, content, keepBoth: true, tasks: true });
+    async create(path, content, exclusive) {
+      const result = await VaultAccess.writeNote({ bookmark, path, content, keepBoth: true, exclusive, tasks: true });
       remember(result.bookmark);
       return result.filename;
     },

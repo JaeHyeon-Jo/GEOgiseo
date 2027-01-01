@@ -12,6 +12,7 @@ export interface TaskRecurrence {
   rule: RepeatRule;
   planFrom: string;
   records: string[];
+  dueOverride?: string;
 }
 
 export type HolidayCalendar = Readonly<Record<string, Readonly<Record<string, string>>>>;
@@ -27,18 +28,20 @@ function checkedDay(value: unknown): value is string {
 }
 
 export function checkTaskRecurrence(value: TaskRecurrence): TaskRecurrence {
-  if (!value || !value.rule || !checkedDay(value.planFrom) || !Array.isArray(value.records) ||
+  if (!value || !value.rule || typeof value.planFrom !== 'string' || !validTaskDate(value.planFrom) ||
+      (value.dueOverride !== undefined && (!value.planFrom || !checkedDay(value.dueOverride))) || !Array.isArray(value.records) ||
       value.records.some((day, i) => !checkedDay(day) || (i > 0 && value.records[i - 1]! >= day))) {
     throw new Error('반복 일정의 기준일과 수행 기록을 확인해 주세요.');
   }
-  const { rule, planFrom, records } = value;
+  const { rule, planFrom, records, dueOverride } = value;
+  const dates = { planFrom, records: [...records], ...(dueOverride ? { dueOverride } : {}) };
   if (rule.kind === 'interval' && intervalUnits.includes(rule.unit) &&
       Number.isSafeInteger(rule.every) && rule.every > 0) {
-    return { rule: { kind: rule.kind, every: rule.every, unit: rule.unit }, planFrom, records: [...records] };
+    return { rule: { kind: rule.kind, every: rule.every, unit: rule.unit }, ...dates };
   }
   if (rule.kind === 'monthly' && ['none', 'previous', 'next'].includes(rule.holidays) &&
       (rule.day === 'last' || (Number.isInteger(rule.day) && rule.day >= 1 && rule.day <= 31))) {
-    return { rule: { kind: rule.kind, day: rule.day, holidays: rule.holidays }, planFrom, records: [...records] };
+    return { rule: { kind: rule.kind, day: rule.day, holidays: rule.holidays }, ...dates };
   }
   throw new Error('반복 주기를 확인해 주세요.');
 }
@@ -72,21 +75,22 @@ function intervalAfter(day: string, rule: Extract<RepeatRule, { kind: 'interval'
 
 export function updateTaskRepeatRule(repeat: TaskRecurrence, rule: RepeatRule): TaskRecurrence {
   const last = repeat.records.at(-1);
-  if (!last) return { ...repeat, rule };
+  if (!last) return { ...repeat, rule, dueOverride: undefined };
   if (rule.kind === 'interval') {
-    return { ...repeat, rule, planFrom: intervalAfter(last, rule) };
+    return { ...repeat, rule, planFrom: intervalAfter(last, rule), dueOverride: undefined };
   }
   const sameDay = repeat.rule.kind === 'monthly' && repeat.rule.day === rule.day;
-  return { ...repeat, rule, planFrom: sameDay ? repeat.planFrom : addDays(last, 1) };
+  return { ...repeat, rule, planFrom: sameDay ? repeat.planFrom : addDays(last, 1), dueOverride: undefined };
 }
 
 export function nextRepeatOccurrence(repeat: TaskRecurrence, calendar: HolidayCalendar): RepeatOccurrence {
   const { rule, planFrom } = repeat;
-  if (rule.kind === 'interval') return { nominal: planFrom, due: planFrom };
+  if (!planFrom || rule.kind === 'interval') return { nominal: planFrom, due: repeat.dueOverride ?? planFrom };
   const last = repeat.records.at(-1);
   const start = last && planFrom <= last ? addDays(last, 1) : planFrom;
   let nominal = monthDay(start, 0, rule.day);
   if (nominal < start) nominal = monthDay(start, 1, rule.day);
+  if (repeat.dueOverride) return { nominal, due: repeat.dueOverride };
   if (rule.holidays === 'none') return { nominal, due: nominal };
 
   // Keep the nominal month when a holiday moves the visible due date into another month.
@@ -118,7 +122,7 @@ export function recordTaskPerformance(repeat: TaskRecurrence, day: string, today
   const records = [...repeat.records, day];
   if (rule.kind === 'monthly') {
     const occurrence = nextRepeatOccurrence(repeat, calendar);
-    const nextMonth = monthDay(occurrence.nominal, 1, rule.day);
+    const nextMonth = monthDay(occurrence.nominal || day, 1, rule.day);
     return { rule, records, planFrom: nextMonth > day ? nextMonth : addDays(day, 1) };
   }
   return { rule, records, planFrom: intervalAfter(day, rule) };
