@@ -1,4 +1,4 @@
-import { validTaskDate } from '@geogiseo/core';
+import { intervalUnits, validTaskDate, type DPlusDayOrigin, type IntervalUnit, type RepeatRule } from '@geogiseo/core';
 
 export const maximumDPlusDaySize = 5 * 1024 * 1024;
 
@@ -10,6 +10,14 @@ export interface DPlusDayActivity {
   attention: boolean;
   waiting: boolean;
   hasCycle: boolean;
+  transfer: {
+    origin: DPlusDayOrigin;
+    rule?: RepeatRule;
+    nominal: string;
+    lastClosed: string;
+    firstDue: string;
+    notes: string;
+  };
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -25,6 +33,22 @@ function day(value: unknown): string {
   if (value == null || value === '') return '';
   if (typeof value !== 'string' || !validTaskDate(value)) throw invalidFile();
   return value;
+}
+
+function uuid(value: unknown) {
+  return typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
+    ? value.toLowerCase() : undefined;
+}
+
+function repeatRule(unit: unknown, count: unknown, adjustment: unknown): RepeatRule | undefined {
+  if (typeof count !== 'number' || count < 1 || !Number.isSafeInteger(count)) return undefined;
+  if (unit === 'fixedMonth' && count <= 32) {
+    if (adjustment != null && !['none', 'previous', 'next'].includes(String(adjustment))) return undefined;
+    return { kind: 'monthly', day: count === 32 ? 'last' : count,
+      holidays: adjustment === 'previous' || adjustment === 'next' ? adjustment : 'none' };
+  }
+  if (intervalUnits.includes(unit as IntervalUnit)) return { kind: 'interval', every: count, unit: unit as IntervalUnit };
+  return undefined;
 }
 
 export function parseDPlusDay(content: string) {
@@ -55,10 +79,29 @@ export function parseDPlusDay(content: string) {
     // Read the dates recorded by D+Day. Its recurrence and holiday rules remain in that app.
     const firstDue = day(drive ? item.firstDueDayISO : item.firstDueDay);
     const due = day(item.pendingDueDayISO) || day(item.rescheduledDayISO) || (!days.length ? firstDue : '');
+    const cycle = !drive && item.cycle != null ? object(item.cycle) : undefined;
+    const rule = drive ? repeatRule(item.cycleUnitRaw, item.cycleValue, item.cycleHolidayAdjustmentRaw) :
+      repeatRule(cycle?.unit, cycle?.value, cycle?.holidayAdjustment);
+    const activityId = uuid(drive ? item.id : item.activityID);
+    const last = days.at(-1);
+    const closed = entries.find(record => record.dayISO === last && record.scheduledCycleValue === item.cycleValue);
+    const archivedDays = item.scheduledDays && typeof item.scheduledDays === 'object' ? object(item.scheduledDays) : {};
+    const origin: DPlusDayOrigin = {
+      key: activityId ?? 'name:' + item.name.trim().normalize('NFC').toLowerCase(),
+      activityId, occurrenceId: uuid(item.pendingOccurrenceID),
+      itemId: typeof item.pendingReminderID === 'string' && item.pendingReminderID ? item.pendingReminderID : undefined,
+      needsReview: drive && (item.unconfirmedOccurrenceID != null || item.pendingMissingSince != null) ? true : undefined,
+      tags: Array.isArray(item.tags) ? item.tags.filter((tag): tag is string => typeof tag === 'string') : undefined,
+    };
     activities.push({
       id, name: item.name, due, records: days,
       attention: drive && (item.unconfirmedOccurrenceID != null || item.pendingMissingSince != null),
       waiting: !days.length && !due, hasCycle: drive ? item.cycleUnitRaw != null : item.cycle != null,
+      transfer: {
+        origin, rule, firstDue, nominal: day(item.rescheduledBaseDayISO),
+        lastClosed: day(drive ? closed?.scheduledDayISO : last && archivedDays[last]),
+        notes: typeof item.notes === 'string' ? item.notes : '',
+      },
     });
   }
   // Drive uses Foundation's default JSON coding for Date: seconds since 2001-01-01.

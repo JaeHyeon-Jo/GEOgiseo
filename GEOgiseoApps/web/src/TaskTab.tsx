@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { taskStatuses, type TaskCard } from '@geogiseo/core';
+import { recordTaskPerformance, taskStatuses, validTaskDate, type TaskCard } from '@geogiseo/core';
 import { loadTasks, pickTaskFolder, restoreTaskFolder, saveTask, type TaskFile, type TaskFolder } from './task-folder.js';
 import { pendingReminder, reminders, syncTasks, type ReminderList, type Conflict, type Resolution } from './task-reminders.js';
 import { isVaultSupported } from './vault.js';
-import { DPlusDayToday } from './DPlusDayToday.js';
+import { DPlusDayToday, PerformedIntervals } from './DPlusDayToday.js';
+import { importDPlusDay } from './dplusday-transfer.js';
+import type { DPlusDayActivity } from './dplusday-preview.js';
+import { repeatLabel, taskSchedule, TaskRepeatEditor } from './TaskRepeatEditor.js';
+import { taskHolidays } from './task-holidays.js';
 
 const ios = Capacitor.getPlatform() === 'ios';
 const filters = ['진행 중', '오늘', '완료', '파일'] as const;
@@ -23,7 +27,8 @@ export function dayLabel(due: string, today: string) {
 }
 
 export function todayTask(card: TaskCard, today: string) {
-  return card.status !== '완료' && (card.status === '오늘' || (!!card.due && card.due <= today));
+  const due = taskSchedule(card).due;
+  return card.status !== '완료' && (card.status === '오늘' || (!!due && due <= today));
 }
 
 export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSProperties }) {
@@ -36,6 +41,8 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [today, setToday] = useState(localDay);
+  const [freeRecordDay, setFreeRecordDay] = useState('');
+  const [handoffReady, setHandoffReady] = useState(false);
   const running = useRef(false);
   const [lists, setLists] = useState<ReminderList[]>();
   const [choice, setChoice] = useState('');
@@ -150,24 +157,45 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
   function edit(file?: TaskFile) {
     setError('');
     setMessage('');
+    setHandoffReady(false);
+    setFreeRecordDay(localDay());
     setEditor({ file, card: file?.card ?? {
       id: '', status: filter === '오늘' ? '오늘' : '새로 들어옴', title: '', body: '', due: '', person: '', url: '',
     } });
   }
 
-  function save({ file, card }: Editor) {
+  function save({ file, card }: Editor, performedDay?: string) {
     void run('파일 저장 중…', async () => {
+      if (performedDay && card.repeat) {
+        card = { ...card, repeat: recordTaskPerformance(card.repeat, performedDay, localDay(), taskHolidays),
+          status: card.status === '오늘' ? '새로 들어옴' : card.status };
+      }
+      if (performedDay && !card.repeat && card.dplus?.records) {
+        if (!validTaskDate(performedDay) || performedDay > localDay()) throw new Error('오늘까지의 수행일을 선택해 주세요.');
+        if (card.dplus.records.includes(performedDay)) throw new Error('이 날짜에 이미 수행 기록이 있어요.');
+        card = { ...card, dplus: { ...card.dplus, records: [...card.dplus.records, performedDay].sort() } };
+      }
       const saved = await saveTask(folder!, card, file);
       const current = file ? files.map(f => f === file ? saved : f) : [...files, saved];
       setFiles(current);
-      setMessage('파일에 저장했어요.');
+      const due = taskSchedule(saved.card).due;
+      setMessage(performedDay ? `수행 기록을 저장했어요.${due ? ' 다음 예정일 ' + due : ''}` : '파일에 저장했어요.');
       setEditor(undefined);
       if (editor) setFilter(card.status === '완료' ? '완료' :
         filter === '오늘' && todayTask(card, today) ? '오늘' : '진행 중');
-      if (paired) {
+      if (paired && (!saved.fileOnly || saved.card.repeatLink)) {
         setRequested(false);
         await refresh(folder!);
       }
+    });
+  }
+
+  function transferActivities(activities: DPlusDayActivity[]) {
+    void run('D+Day 활동 이관 중…', async () => {
+      const result = await importDPlusDay(folder!, activities, localDay());
+      setFiles(result.files);
+      setMessage(`새 카드 ${result.imported}개 · 이미 이관 ${result.existing}개`);
+      setError(result.errors.join('\n'));
     });
   }
 
@@ -178,6 +206,7 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
 
   if (editor) {
     const { card, file } = editor;
+    const canRepeat = !!card.repeat || (!file?.fileOnly && !card.synced && !folder?.pair?.known[card.id]);
     const change = (values: Partial<TaskCard>) => setEditor({ ...editor, card: { ...card, ...values } });
     return <section className="tab-pane tasks task-edit" style={viewport}>
       <div className="tab-header">
@@ -196,14 +225,37 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
           <label>상태<select value={card.status} onChange={e => change({ status: e.target.value as TaskCard['status'] })}>
             {taskStatuses.map(status => <option key={status}>{status}</option>)}
           </select></label>
-          <label>기한<input type="date" value={card.due} onChange={e => change({ due: e.target.value })} /></label>
+          {!card.repeat && <label>기한<input type="date" value={card.due} onChange={e => change({ due: e.target.value })} /></label>}
+          {canRepeat && <TaskRepeatEditor card={card} today={today} change={change} record={day => save(editor, day)} />}
+          {card.repeat && paired && !file?.externalOwner && <div className="task-repeat-history">
+            {card.repeatLink ? <p>반복 미리 알림 · {folder!.pair!.list.title}</p> : <>
+              {card.dplus && <label className="task-handoff">
+                <input type="checkbox" checked={handoffReady} onChange={e => setHandoffReady(e.target.checked)} />
+                <span>{card.dplus.activityId ? '모든 기기에서 D+Day의 미리 알림 접근을 끄고, 기존 항목을 확인했어요.' :
+                  'D+Day의 미리 알림 접근을 끄고, 이 활동에 남은 기존 알림이 없음을 확인했어요.'}</span>
+              </label>}
+              {card.dplus && <p className="task-info">같은 계정의 기존 항목을 찾으면 이어받아요. 식별자가 없는 예전 JSON은 미리 알림에서 중복 항목을 먼저 확인해 주세요.</p>}
+              <button type="button" className="link" disabled={!card.title.trim() || (card.dplus !== undefined && !handoffReady)} onClick={() => {
+                const { list } = folder!.pair!;
+                save({ file, card: { ...card, repeatLink: { listId: list.listId, sourceId: list.sourceId } } });
+              }}>반복 미리 알림 연결</button>
+            </>}
+          </div>}
+          {card.dplus?.records && !card.repeat && <div className="task-repeat-history">
+            <p>자유 기록 · {card.dplus.records.length}회</p>
+            <PerformedIntervals records={card.dplus.records} today={today} />
+            <label>수행일<input type="date" max={today} value={freeRecordDay} onChange={e => setFreeRecordDay(e.target.value)} /></label>
+            <button type="button" className="link" disabled={!freeRecordDay || freeRecordDay > today || card.dplus.records.includes(freeRecordDay)}
+              onClick={() => save(editor, freeRecordDay)}>수행 기록 저장</button>
+          </div>}
           <label>상대<input placeholder="이름 또는 팀" value={card.person} onChange={e => change({ person: e.target.value })} /></label>
           <label>링크<input type="url" placeholder="https://…" value={card.url} onChange={e => change({ url: e.target.value })} /></label>
           {/^https?:\/\//i.test(card.url) && <a className="link" href={card.url} target="_blank" rel="noreferrer">링크 열기</a>}
           <textarea aria-label="본문" placeholder="메모, 진행 상황, 옵시디언 링크…" rows={6}
             value={card.body} onChange={e => change({ body: e.target.value })} />
         </fieldset>
-        <p className="task-info">{file?.fileOnly ? '이 파일은 개인 미리 알림에 보내지 않아요.' : paired
+        <p className="task-info">{card.repeat ? '수행 기록과 다음 예정일은 이 카드에서 관리해요.' :
+          file?.fileOnly ? '이 파일은 개인 미리 알림에 보내지 않아요.' : paired
           ? folder!.pair!.list.title + ' 목록과 제목·기한·완료 여부·링크가 동기화돼요. 본문과 상대는 파일에만 남아요.'
           : '파일에 저장해요. iPhone에서 개인 미리 알림 목록을 연결하면 양방향으로 동기화돼요.'}</p>
       </div>
@@ -215,8 +267,9 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
     '진행 중': open, 오늘: open.filter(f => todayTask(f.card, today)),
     완료: files.filter(f => f.card.status === '완료'), 파일: files.filter(f => f.candidate),
   };
-  const shown = groups[filter].sort((a, b) => (a.card.due || 'z').localeCompare(b.card.due || 'z')
-    || a.card.title.localeCompare(b.card.title, 'ko'));
+  const shown = groups[filter].map(file => ({ file, schedule: taskSchedule(file.card) }))
+    .sort((a, b) => (a.schedule.due || 'z').localeCompare(b.schedule.due || 'z')
+      || a.file.card.title.localeCompare(b.file.card.title, 'ko'));
   const reload = (resolution?: Resolution) => void run('폴더 읽는 중…', () => refresh(folder!, resolution));
 
   return <section className="tab-pane tasks">
@@ -264,7 +317,7 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
               {list.account} · {list.title}{list.primary ? ' (기본)' : ''}
             </option>)}
           </select>
-          <p>완료한 항목까지 일반 미리 알림을 ‘{folder.name}’ 폴더에 가져와요. 이 폴더의 상태가 있는 카드도 목록에 보내요. 반복 항목은 제외해요.</p>
+          <p>일반 미리 알림과 ‘{folder.name}’ 폴더의 일반 카드를 연결해요. 반복 카드는 각 카드에서 연결할 수 있어요.</p>
           <div className="task-pair">
             <button className="link" disabled={!!busy} onClick={() => setLists(undefined)}>취소</button>
             <button disabled={!!busy || !selected} onClick={() => selected && connect(selected)}>동기화 시작</button>
@@ -291,28 +344,40 @@ export function TaskTab({ active, viewport }: { active: boolean; viewport?: CSSP
         {filter === '오늘' && <p className="task-info">오늘로 정한 일과 기한이 오늘이거나 지난 일이에요.</p>}
         {!shown.length && !busy && <p className="task-empty">{filter === '진행 중' ? '진행 중인 할 일이 없어요.' :
           filter === '파일' ? '전환할 파일이 없어요.' : filter === '오늘' ? '오늘 처리할 일이 없어요.' : '완료한 일이 없어요.'}</p>}
-        {shown.map(file => {
+        {shown.map(({ file, schedule }) => {
           const { card, candidate } = file;
           const done = card.status === '완료';
+          const last = card.repeat?.records.at(-1) ?? card.dplus?.records?.at(-1);
+          const recordToday = !!card.repeat && !done;
+          const checkLabel = recordToday ? ' 오늘 수행' : done ? ' 다시 열기' : ' 완료';
           return <article className="task-card" key={file.path}>
-            {!candidate && <button className="task-check" aria-label={card.title + (done ? ' 다시 열기' : ' 완료')}
-              disabled={!!busy} onClick={() => save({ file, card: { ...card, status: done ? '새로 들어옴' : '완료' } })}><span>{done ? '✓' : ''}</span></button>}
+            {!candidate && <button className="task-check" aria-label={card.title + checkLabel} title={checkLabel.trim()}
+              disabled={!!busy || (recordToday && !!last && last >= today)}
+              onClick={() => recordToday ? save({ file, card }, localDay()) :
+                save({ file, card: { ...card, status: done ? '새로 들어옴' : '완료' } })}>
+              <span>{done || (recordToday && last === today) ? '✓' : ''}</span>
+            </button>}
             <button className="task-detail" disabled={!!busy} onClick={() => edit(file)}>
               <b>{card.title}</b>
               {candidate ? <small>{file.path}</small> : <small>
                 <span className="task-state">{card.status}</span>
-                {card.due && <span className={!done && card.due <= today ? 'task-due' : ''}>
-                  {card.due}{!done && ' · ' + dayLabel(card.due, today)}</span>}
+                {schedule.due && <span className={!done && schedule.due <= today ? 'task-due' : ''}>
+                  {schedule.due}{!done && ' · ' + dayLabel(schedule.due, today)}</span>}
+                {schedule.notice && <span className="task-due">{schedule.notice}</span>}
+                {card.repeat && <span>{repeatLabel(card.repeat.rule)}</span>}
+                {card.repeatLink && <span>{card.synced ? '반복 미리 알림' : '반복 미리 알림 연결 대기'}</span>}
+                {last && <span>{last === today ? '오늘 수행함' : '최근 수행 ' + last}</span>}
                 {card.person && <span>{card.person}</span>}
                 {card.url && <span>링크 있음</span>}
-                {file.fileOnly && <span>파일 전용</span>}
+                {file.fileOnly && !card.repeat && <span>파일 전용</span>}
                 {!file.fileOnly && card.synced && <span>{pendingReminder(card) ? '동기화 대기' : '미리 알림'}</span>}
               </small>}
               {card.body.trim() && <span className="task-preview">{card.body.trim().slice(0, 140)}</span>}
             </button>
           </article>;
         })}
-        <DPlusDayToday today={today} active={filter === '오늘'} />
+        <DPlusDayToday today={today} active={filter === '오늘'} onImport={transferActivities} importing={!!busy}
+          importedKeys={new Set(files.flatMap(file => file.card.dplus ? [file.card.dplus.key] : []))} />
       </div>
     </>}
   </section>;

@@ -11,8 +11,6 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeSty
 
 function DPlusDayCard({ activity, today }: { activity: DPlusDayActivity; today: string }) {
   const last = activity.records.filter(day => day <= today).at(-1);
-  const intervals = performedIntervals(activity.records, today);
-  const max = Math.max(1, ...intervals.map(interval => interval.days));
   const remaining = activity.due ? daysBetween(today, activity.due) : null;
   const due = remaining === null ? '' : remaining === 0 ? '오늘 예정' :
     remaining < 0 ? `${-remaining}일 지남` : `${remaining}일 남음`;
@@ -22,29 +20,42 @@ function DPlusDayCard({ activity, today }: { activity: DPlusDayActivity; today: 
       {last && <span>마지막 수행 {last}{last !== today && ` · D+${daysBetween(last, today)}`}</span>}
       {activity.due && <span>예정 {activity.due} · {due}</span>}
     </div>
-    <details>
-      <summary>수행 간격{intervals.length > 0 && ` · 최근 ${intervals.at(-1)!.days}일`}</summary>
-      {intervals.length ? <>
-        <p>평균 {Math.round(intervals.reduce((sum, interval) => sum + interval.days, 0) / intervals.length * 10) / 10}일</p>
-        <ol className="dplus-chart" aria-label="최근 수행 간격 그래프">
-          {intervals.map(({ start, end, days }) => <li key={end}>
-            <span><time dateTime={start}>{start.slice(5)}</time> ~ <time dateTime={end}>{end.slice(5)}</time></span>
-            <span className="dplus-bar-track" aria-hidden="true">
-              <span style={{ width: `${days / max * 100}%` }} />
-            </span>
-            <span>{days}일</span>
-          </li>)}
-        </ol>
-      </> : <p>수행 날짜가 두 개 쌓이면 간격을 볼 수 있어요.</p>}
-    </details>
+    <PerformedIntervals records={activity.records} today={today} />
   </article>;
 }
 
-export function DPlusDayToday({ today, active }: { today: string; active: boolean }) {
+export function PerformedIntervals({ records, today }: { records: string[]; today: string }) {
+  const intervals = performedIntervals(records, today);
+  const max = Math.max(1, ...intervals.map(interval => interval.days));
+  return <details className="performed-intervals">
+    <summary>수행 간격{intervals.length > 0 && ` · 최근 ${intervals.at(-1)!.days}일`}</summary>
+    {intervals.length ? <>
+      <p>평균 {Math.round(intervals.reduce((sum, interval) => sum + interval.days, 0) / intervals.length * 10) / 10}일</p>
+      <ol className="dplus-chart" aria-label="최근 수행 간격 그래프">
+        {intervals.map(({ start, end, days }) => <li key={end}>
+          <span><time dateTime={start}>{start.slice(5)}</time> ~ <time dateTime={end}>{end.slice(5)}</time></span>
+          <span className="dplus-bar-track" aria-hidden="true">
+            <span style={{ width: `${days / max * 100}%` }} />
+          </span>
+          <span>{days}일</span>
+        </li>)}
+      </ol>
+    </> : <p>수행 날짜가 두 개 쌓이면 간격을 볼 수 있어요.</p>}
+  </details>;
+}
+
+export function DPlusDayToday({ today, active, importing, onImport, importedKeys }: {
+  today: string;
+  active: boolean;
+  importing?: boolean;
+  onImport?: (activities: DPlusDayActivity[]) => void;
+  importedKeys?: ReadonlySet<string>;
+}) {
   const [bookmark, setBookmark] = useState(() => native ? localStorage.getItem(bookmarkKey) : null);
   const [preview, setPreview] = useState<ReturnType<typeof parseDPlusDay>>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
   const inputId = useId();
   const running = useRef(false);
 
@@ -92,8 +103,10 @@ export function DPlusDayToday({ today, active }: { today: string; active: boolea
   }, [active, bookmark]);
 
   if (!active) return null;
-  const groups = preview && groupDPlusDay(preview.activities, today);
+  const available = preview?.activities.filter(activity => !importedKeys?.has(activity.transfer.origin.key)) ?? [];
+  const groups = preview && groupDPlusDay(available, today);
   const mainGroups = groups && Object.entries(groups).filter(([name, items]) => name !== '다른 활동' && items.length);
+  const transfer = available.filter(activity => selected.includes(activity.id));
 
   return <section className="dplus-today" aria-label="D+Day 활동">
     <div className="dplus-heading">
@@ -121,7 +134,22 @@ export function DPlusDayToday({ today, active }: { today: string; active: boolea
     {preview?.savedAt && <p className="dplus-source">D+Day 저장 {dateTime.format(preview.savedAt)}</p>}
     {busy && <p role="status">D+Day 활동 읽는 중…</p>}
     {error && <p className="task-error" role="alert">{error}{preview && ' 마지막으로 읽은 내용을 표시해요.'}</p>}
-    {preview && preview.activities.length === 0 && <p>표시할 D+Day 활동이 없어요.</p>}
+    {preview && !available.length && <p>{preview.activities.length ? '모든 활동을 Todo로 가져왔어요.' : '표시할 D+Day 활동이 없어요.'}</p>}
+    {onImport && !!available.length && <details className="dplus-migrate">
+      <summary>Todo로 이관</summary>
+      <p>선택한 활동의 규칙과 수행 기록을 할 일 폴더에 복사해요. 미리 알림 연결은 카드에서 따로 시작해요.</p>
+      <fieldset disabled={busy || importing}>
+        <button type="button" className="link" onClick={() => setSelected(available.map(activity => activity.id))}>모두 선택</button>
+        {available.map(activity => <label key={activity.id}>
+          <input type="checkbox" checked={selected.includes(activity.id)} onChange={e => setSelected(e.target.checked
+            ? [...selected, activity.id] : selected.filter(id => id !== activity.id))} />
+          <span>{activity.name} · {activity.records.length}회</span>
+        </label>)}
+        <button type="button" disabled={!transfer.length} onClick={() => onImport(transfer)}>
+          Todo에 {transfer.length}개 복사
+        </button>
+      </fieldset>
+    </details>}
     {mainGroups && mainGroups.map(([name, items]) => <section key={name}>
       <h3>{name}</h3>
       {items.map(activity => <DPlusDayCard key={activity.id} activity={activity} today={today} />)}

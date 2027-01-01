@@ -39,7 +39,7 @@ interface VaultAccessPlugin {
     notes: { path: string; content: string }[];
     bookmark?: string;
   }>;
-  writeNote(options: NoteWrite & { keepBoth: true; tasks?: boolean }): Promise<{ bookmark?: string; filename: string }>;
+  writeNote(options: NoteWrite & { keepBoth: true; tasks?: boolean; exclusive?: boolean }): Promise<{ bookmark?: string; filename: string }>;
   writeNote(options: NoteWrite): Promise<{ bookmark?: string }>;
   replaceWeekly(options: NoteWrite & { expected: string }): Promise<{ bookmark?: string }>;
   replaceTask(options: NoteWrite & { expected: string }): Promise<{ bookmark?: string }>;
