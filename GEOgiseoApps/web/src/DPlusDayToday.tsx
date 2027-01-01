@@ -11,8 +11,6 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeSty
 
 function DPlusDayCard({ activity, today }: { activity: DPlusDayActivity; today: string }) {
   const last = activity.records.filter(day => day <= today).at(-1);
-  const intervals = performedIntervals(activity.records, today);
-  const max = Math.max(1, ...intervals.map(interval => interval.days));
   const remaining = activity.due ? daysBetween(today, activity.due) : null;
   const due = remaining === null ? '' : remaining === 0 ? '오늘 예정' :
     remaining < 0 ? `${-remaining}일 지남` : `${remaining}일 남음`;
@@ -22,22 +20,28 @@ function DPlusDayCard({ activity, today }: { activity: DPlusDayActivity; today: 
       {last && <span>마지막 수행 {last}{last !== today && ` · D+${daysBetween(last, today)}`}</span>}
       {activity.due && <span>예정 {activity.due} · {due}</span>}
     </div>
-    <details>
-      <summary>수행 간격{intervals.length > 0 && ` · 최근 ${intervals.at(-1)!.days}일`}</summary>
-      {intervals.length ? <>
-        <p>평균 {Math.round(intervals.reduce((sum, interval) => sum + interval.days, 0) / intervals.length * 10) / 10}일</p>
-        <ol className="dplus-chart" aria-label="최근 수행 간격 그래프">
-          {intervals.map(({ start, end, days }) => <li key={end}>
-            <span><time dateTime={start}>{start.slice(5)}</time> ~ <time dateTime={end}>{end.slice(5)}</time></span>
-            <span className="dplus-bar-track" aria-hidden="true">
-              <span style={{ width: `${days / max * 100}%` }} />
-            </span>
-            <span>{days}일</span>
-          </li>)}
-        </ol>
-      </> : <p>수행 날짜가 두 개 쌓이면 간격을 볼 수 있어요.</p>}
-    </details>
+    <PerformedIntervals records={activity.records} today={today} />
   </article>;
+}
+
+export function PerformedIntervals({ records, today }: { records: string[]; today: string }) {
+  const intervals = performedIntervals(records, today);
+  const max = Math.max(1, ...intervals.map(interval => interval.days));
+  return <details className="performed-intervals">
+    <summary>수행 간격{intervals.length > 0 && ` · 최근 ${intervals.at(-1)!.days}일`}</summary>
+    {intervals.length ? <>
+      <p>평균 {Math.round(intervals.reduce((sum, interval) => sum + interval.days, 0) / intervals.length * 10) / 10}일</p>
+      <ol className="dplus-chart" aria-label="최근 수행 간격 그래프">
+        {intervals.map(({ start, end, days }) => <li key={end}>
+          <span><time dateTime={start}>{start.slice(5)}</time> ~ <time dateTime={end}>{end.slice(5)}</time></span>
+          <span className="dplus-bar-track" aria-hidden="true">
+            <span style={{ width: `${days / max * 100}%` }} />
+          </span>
+          <span>{days}일</span>
+        </li>)}
+      </ol>
+    </> : <p>수행 날짜가 두 개 쌓이면 간격을 볼 수 있어요.</p>}
+  </details>;
 }
 
 export function DPlusDayToday({ today, active }: { today: string; active: boolean }) {

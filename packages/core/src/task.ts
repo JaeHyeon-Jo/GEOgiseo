@@ -1,4 +1,8 @@
 import yaml from 'js-yaml';
+import { validTaskDate } from './task-date.js';
+import { checkTaskRecurrence, type TaskRecurrence } from './task-recurrence.js';
+
+export { validTaskDate } from './task-date.js';
 
 export const taskStatuses = ['새로 들어옴', '오늘', '나중에', '답 기다림', '완료'] as const;
 export type TaskStatus = typeof taskStatuses[number];
@@ -24,6 +28,7 @@ export interface TaskCard {
   person: string;
   body: string;
   url: string;
+  repeat?: TaskRecurrence;
   synced?: Omit<ReminderFields, 'url'> & { url?: string; ref?: ReminderRef };
 }
 
@@ -32,13 +37,6 @@ function validReminderURL(value: string): boolean {
   if (!/^[a-z][a-z\d+.-]*:[^\s\x00-\x1f\x7f]+$/i.test(value) ||
       /^(?:geogiseo|dplusday):/i.test(value)) return false;
   return !/^https?:/i.test(value) || /^https?:\/\/[^/?#]+/i.test(value);
-}
-
-export function validTaskDate(value: string): boolean {
-  if (!value) return true;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
-  const date = new Date(value + 'T00:00:00Z');
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 function split(content: string) {
@@ -86,6 +84,8 @@ export function readTask(path: string, content: string): { card: TaskCard; candi
   const due = field('기한');
   const id = field('task_id');
   const sync = field('reminder_sync');
+  const rawRepeat = field('task_repeat');
+  const repeat = rawRepeat ? checkTaskRecurrence(JSON.parse(rawRepeat)) : undefined;
   if (!taskStatuses.includes(status) || !validTaskDate(due)
     || (id && !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
     || (sync && (!id || candidate))) throw new Error('카드 속성을 확인해 주세요.');
@@ -95,9 +95,9 @@ export function readTask(path: string, content: string): { card: TaskCard; candi
   const url = field('reminder_url');
   if (!validReminderURL(url)) throw new Error('reminder_url 속성을 확인해 주세요.');
   // 반복 활동 및 회사 내보내기 메모는 개인 일반 미리 알림으로 발행하지 않는다.
-  const fileOnly = !!fields.geogiseo_company_note_id || !!fields.반복 || fields.유형 === '반복' ||
+  const fileOnly = !!repeat || !!fields.geogiseo_company_note_id || !!fields.반복 || fields.유형 === '반복' ||
     (!!fields.관리앱 && fields.관리앱 !== '거기서');
-  return { candidate, fileOnly, card: { id, title, status, due, person: field('상대'), body, url,
+  return { candidate, fileOnly, card: { id, title, status, due, person: field('상대'), body, url, repeat,
     synced: sync ? checkBaseline(JSON.parse(sync)) : undefined } };
 }
 
@@ -107,10 +107,14 @@ export function writeTask(original: string, card: TaskCard): string {
   const nl = original.includes('\r\n') ? '\r\n' : '\n';
   const title = card.title;
   if (!title.trim() || !card.id) throw new Error('제목과 작업 ID가 필요해요.');
+  if (card.repeat && card.synced) throw new Error('연결된 미리 알림은 새 반복 카드에서 관리해 주세요.');
   const changes: Record<string, string> = {
     상태: card.status, title, task_id: card.id, 기한: card.due, 상대: card.person.trim(),
     reminder_url: card.url.trim(), reminder_sync: card.synced ? JSON.stringify(checkBaseline(card.synced)) : '',
+    task_repeat: card.repeat ? JSON.stringify(checkTaskRecurrence(card.repeat)) : '',
   };
+  if (card.repeat) changes.유형 = '반복';
+  else if (fields.task_repeat && fields.유형 === '반복') changes.유형 = '';
   let header = lines;
   for (const [key, value] of Object.entries(changes)) {
     if (value === (fields[key] ?? '')) continue;
@@ -137,7 +141,8 @@ export function writeTask(original: string, card: TaskCard): string {
   const parsed = readTask('', content);
   if (parsed.candidate || parsed.card.id !== card.id || parsed.card.title !== title ||
     parsed.card.status !== card.status || parsed.card.due !== card.due || parsed.card.person !== card.person.trim() ||
-    parsed.card.url !== changes.reminder_url || (JSON.stringify(parsed.card.synced) ?? '') !== changes.reminder_sync) {
+    parsed.card.url !== changes.reminder_url || (JSON.stringify(parsed.card.synced) ?? '') !== changes.reminder_sync ||
+    (JSON.stringify(parsed.card.repeat) ?? '') !== changes.task_repeat) {
     throw new Error('카드 속성을 저장할 수 없어요.');
   }
   return content;

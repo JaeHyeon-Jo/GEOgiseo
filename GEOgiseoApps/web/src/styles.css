@@ -2140,7 +2140,9 @@ button.reader-star { flex: none; padding: 4px; min-width: 40px; min-height: 40px
 .dplus-source { margin: 4px 0 0; }
 .dplus-card { background: var(--canvas); margin: 0 0 8px; padding: 14px; border-radius: var(--radius-card); overflow-wrap: anywhere; }
 .dplus-meta { display: grid; gap: 2px; margin: 4px 0 8px; }
-.dplus-today summary { color: var(--accent-hover); padding: 7px 0; font-size: 14px; cursor: pointer; }
+.dplus-today summary, .performed-intervals summary { color: var(--accent-hover); padding: 7px 0; font-size: 14px; cursor: pointer; }
+.task-repeat-history { padding: 6px 0; border-block: 1px solid var(--divider); }
+.task-repeat-history p { margin: 6px 0; font-size: 14px; }
 .dplus-chart { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
 .dplus-chart li { display: grid; grid-template-columns: max-content minmax(0, 1fr) minmax(3ch, max-content); align-items: center; gap: 8px; font-size: 13px; }
 .dplus-bar-track { height: 8px; background: var(--accent-tint); border-radius: 9px; overflow: hidden; }

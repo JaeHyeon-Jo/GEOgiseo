@@ -212,6 +212,15 @@ describe('폴더와 미리 알림', () => {
     for (const content of docs.values()) expect(content).not.toContain('task_id');
   });
 
+  it('거기서에서 관리하는 반복 카드가 오늘에 나오고 미리 알림에 복제되지 않는다', async () => {
+    const { folder, api, run } = fixture();
+    const repeat = { rule: { kind: 'interval', unit: 'day', every: 7 } as const, planFrom: '2026-12-31', records: [] };
+    const file = await saveTask(folder, { ...card, status: '새로 들어옴', due: '', repeat });
+    expect(todayTask(file.card, '2026-12-31')).toBe(true);
+    expect((await run()).errors).toEqual([]);
+    expect(api.save).not.toHaveBeenCalled();
+  });
+
   it('기기 ID가 바뀌어도 외부 ID로 원본을 찾고 삭제한 파일을 되살리지 않는다', async () => {
     const { docs, items, run, api } = fixture();
     items.set('a', reminder('a'));
